@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -54,11 +55,45 @@ class LoadedSubtitle {
   }
 }
 
+/// 某个「视频 + 播放源 + 字幕」组合的时间轴修正。
+/// 显示时间 = 原字幕时间 * rate + offsetMs。rate 用于修正 23.976/25 等帧率差。
+class SubtitleTiming {
+  final int offsetMs;
+  final double rate;
+
+  const SubtitleTiming({this.offsetMs = 0, this.rate = 1.0});
+
+  static const neutral = SubtitleTiming();
+
+  bool get isNeutral => offsetMs == 0 && (rate - 1.0).abs() < 1e-9;
+
+  SubtitleTiming copyWith({int? offsetMs, double? rate}) => SubtitleTiming(
+        offsetMs: offsetMs ?? this.offsetMs,
+        rate: rate ?? this.rate,
+      );
+
+  /// 当前播放进度 → 原字幕时间（用于查找 cue）。
+  Duration sourcePosition(Duration playerPosition) {
+    final us = (playerPosition.inMicroseconds - offsetMs * 1000) / rate;
+    return Duration(microseconds: us.round());
+  }
+
+  /// 原字幕时间 → 实际显示时间。
+  Duration displayTime(Duration sourceTime) => Duration(
+        microseconds:
+            (sourceTime.inMicroseconds * rate).round() + offsetMs * 1000,
+      );
+
+  /// 把某条字幕的起点对齐到当前播放进度时，应设置的 offsetMs。
+  int offsetForAnchor(Duration cueStart, Duration playerPosition) =>
+      playerPosition.inMilliseconds - (cueStart.inMilliseconds * rate).round();
+}
+
 /// 字幕服务：
 ///  - auto 加载：DataCache(7 天) → 网络 /api/subtitles/auto（中文优先），
 ///    进程内再去重；失败结果只在本会话内不重试（重启 app 即重置）。
-///  - 播放器设置（开关/字号/时间轴偏移）持久化到 SharedPreferences，
-///    任何修改立即保存并通知监听者（播放器实时生效）。
+///  - 播放器设置（开关/字号/颜色）持久化到 SharedPreferences；
+///    时间轴偏移/倍率按「视频 + 播放源 + 字幕」分别保存，切换即恢复。
 ///  - SRT 解析兼容毫秒用 ',' 或 '.' 分隔、行首缩进、CRLF。
 class SubtitleService extends ChangeNotifier {
   SubtitleService._();
@@ -74,27 +109,46 @@ class SubtitleService extends ChangeNotifier {
 
   static const _kEnabled = 'subs.enabled';
   static const _kFontSize = 'subs.font_size';
-  static const _kOffsetMs = 'subs.offset_ms';
   static const _kFontColor = 'subs.font_color';
+  static const _kTimings = 'subs.timing.v1';
+  static const _maxTimingEntries = 400;
+  static const _maxOffsetMs = 600000; // ±10 分钟，覆盖片头广告
 
   bool enabled = true;
 
   /// 字幕字号（逻辑像素）。
   double fontSize = 18;
 
-  /// 时间轴偏移（毫秒）。正值 = 字幕延后显示，负值 = 提前。
-  int offsetMs = 0;
-
   /// 字幕颜色（ARGB），默认白色。
   int fontColor = 0xFFFFFFFF;
+
+  /// 当前上下文的时间轴修正（按视频/片源/字幕隔离）。
+  SubtitleTiming _timing = SubtitleTiming.neutral;
+  SubtitleTiming get timing => _timing;
+  int get offsetMs => _timing.offsetMs;
+  double get rate => _timing.rate;
+
+  String? _timingKey;
+  LoadedSubtitle? _currentSubtitle;
+  LoadedSubtitle? get currentSubtitle => _currentSubtitle;
+
+  final Map<String, SubtitleTiming> _timings = {};
+  bool _timingsLoaded = false;
 
   Future<void> loadSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       enabled = prefs.getBool(_kEnabled) ?? true;
       fontSize = prefs.getDouble(_kFontSize) ?? 18;
-      offsetMs = prefs.getInt(_kOffsetMs) ?? 0;
       fontColor = prefs.getInt(_kFontColor) ?? 0xFFFFFFFF;
+      _timings
+        ..clear()
+        ..addAll(_decodeTimings(prefs.getString(_kTimings)));
+      _timingsLoaded = true;
+      final key = _timingKey;
+      if (key != null && key.isNotEmpty) {
+        _timing = _timings[key] ?? SubtitleTiming.neutral;
+      }
       notifyListeners();
     } catch (_) {}
   }
@@ -104,9 +158,96 @@ class SubtitleService extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kEnabled, enabled);
       await prefs.setDouble(_kFontSize, fontSize);
-      await prefs.setInt(_kOffsetMs, offsetMs);
       await prefs.setInt(_kFontColor, fontColor);
     } catch (_) {}
+  }
+
+  static Map<String, SubtitleTiming> _decodeTimings(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const {};
+      final out = <String, SubtitleTiming>{};
+      decoded.forEach((key, value) {
+        if (key is! String || value is! Map) return;
+        final offset = value['offset'];
+        final rate = value['rate'];
+        if (offset is! num || rate is! num || rate <= 0.2 || rate > 5) return;
+        out[key] = SubtitleTiming(
+          offsetMs: offset.round(),
+          rate: rate.toDouble(),
+        );
+      });
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> _persistTimings() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kTimings,
+        jsonEncode({
+          for (final e in _timings.entries)
+            e.key: {'offset': e.value.offsetMs, 'rate': e.value.rate},
+        }),
+      );
+    } catch (_) {}
+  }
+
+  /// 时间轴修正的存储键：视频 + 播放源/变体 + 字幕内容指纹。
+  /// 同一番号换源、换字幕时会得到不同的键，避免沿用错误偏移。
+  static String timingKey({
+    required String code,
+    required String playbackSource,
+    required LoadedSubtitle? subtitle,
+  }) {
+    if (subtitle == null) return '';
+    final cues = subtitle.cues;
+    final fingerprint = [
+      subtitle.source,
+      subtitle.name,
+      cues.length,
+      cues.isEmpty ? 0 : cues.first.start.inMilliseconds,
+      cues.isEmpty ? 0 : cues.last.end.inMilliseconds,
+    ].join('/');
+    return '$code|$playbackSource|$fingerprint';
+  }
+
+  /// 播放器在进入页面、切换片源/清晰度、字幕变化时调用。
+  void bindTimelineContext({
+    required String code,
+    required String playbackSource,
+    required LoadedSubtitle? subtitle,
+  }) {
+    _currentSubtitle = subtitle;
+    final key = timingKey(
+      code: code,
+      playbackSource: playbackSource,
+      subtitle: subtitle,
+    );
+    if (key == _timingKey) return;
+    _timingKey = key;
+    final next = key.isEmpty
+        ? SubtitleTiming.neutral
+        : (_timings[key] ?? SubtitleTiming.neutral);
+    final changed = next.offsetMs != _timing.offsetMs ||
+        (next.rate - _timing.rate).abs() > 1e-9;
+    _timing = next;
+    if (changed) notifyListeners();
+  }
+
+  void _saveTiming() {
+    final key = _timingKey;
+    if (key == null || key.isEmpty || !_timingsLoaded) return;
+    _timings.remove(key);
+    if (!_timing.isNeutral) _timings[key] = _timing;
+    while (_timings.length > _maxTimingEntries) {
+      _timings.remove(_timings.keys.first);
+    }
+    unawaited(_persistTimings());
   }
 
   void setEnabled(bool v) {
@@ -122,9 +263,22 @@ class SubtitleService extends ChangeNotifier {
   }
 
   void setOffsetMs(int v) {
-    offsetMs = v.clamp(-10000, 10000);
-    _persistSettings();
+    _timing = _timing.copyWith(offsetMs: v.clamp(-_maxOffsetMs, _maxOffsetMs));
+    _saveTiming();
     notifyListeners();
+  }
+
+  void nudgeOffset(int deltaMs) => setOffsetMs(_timing.offsetMs + deltaMs);
+
+  void setRate(double v) {
+    _timing = _timing.copyWith(rate: v.clamp(0.5, 2.0).toDouble());
+    _saveTiming();
+    notifyListeners();
+  }
+
+  /// 用户点选「正在听到的那句」后，把它对齐到当前播放进度。
+  void syncToCue(Duration cueStart, Duration playerPosition) {
+    setOffsetMs(_timing.offsetForAnchor(cueStart, playerPosition));
   }
 
   void setFontColor(int argb) {
@@ -133,8 +287,11 @@ class SubtitleService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void resetOffset() {
-    setOffsetMs(0);
+  void resetTiming() {
+    if (_timing.isNeutral) return;
+    _timing = SubtitleTiming.neutral;
+    _saveTiming();
+    notifyListeners();
   }
 
   // —— 字幕加载 ——
@@ -236,8 +393,8 @@ class SubtitleService extends ChangeNotifier {
       String code, String source, String ref, String lang) async {
     if (_client == null || code.isEmpty) return null;
     try {
-      final r = await _client!.downloadSubtitle(
-          code: code, source: source, ref: ref, lang: lang);
+      final r = await _client!
+          .downloadSubtitle(code: code, source: source, ref: ref, lang: lang);
       final srt = r['srt'] ?? '';
       if (srt.isEmpty) return null;
       final cues = parseSrt(srt);

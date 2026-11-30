@@ -120,6 +120,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     _userState = context.read<UserStateProvider>();
     _streams = VideoStream.sortStreams(widget.streams);
     _current = _pickDefaultStream(_streams);
+    _bindTimeline(null);
     _initController();
     SubtitleService.instance.addListener(_onSubtitleChanged);
     if (widget.movieNumber.isNotEmpty) {
@@ -136,15 +137,33 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
       if (!mounted) return;
       final changed = !identical(_subtitle, ls);
       // 开关字幕不影响 _subtitle 实例，但控制栏图标需要跟着变。
-      final wasActive =
-          _subtitle != null && SubtitleService.instance.enabled;
+      final wasActive = _subtitle != null && SubtitleService.instance.enabled;
       _subtitle = ls;
+      _bindTimeline(ls);
       final isActive = _subtitle != null && SubtitleService.instance.enabled;
       _updateSubtitleRender(_controller?.position ?? _position);
       // 字幕源/开关变化才刷新控制栏图标与侧边栏标签；cue 与字号等
       // 细粒度更新走 _subtitleRender notifier，不全页 setState。
       if (changed || wasActive != isActive) setState(() {});
     });
+  }
+
+  /// 播放源/变体的稳定标识：同一源不同清晰度共享时间轴修正。
+  String _timingPlaybackKey(VideoStream s) {
+    final flags = [
+      if (s.ltx == true) 'ltx',
+      if (s.uncensored == true) 'uc',
+      if (s.cnsub == true) 'cn',
+    ].join('+');
+    return '${s.source ?? '?'}|$flags';
+  }
+
+  void _bindTimeline(LoadedSubtitle? ls) {
+    SubtitleService.instance.bindTimelineContext(
+      code: widget.movieNumber,
+      playbackSource: _timingPlaybackKey(_streams[_current]),
+      subtitle: ls,
+    );
   }
 
   /// 按当前进度重算字幕渲染状态并写入 notifier；record 的结构相等性
@@ -154,9 +173,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     final svc = SubtitleService.instance;
     SubCue? cue;
     if (ls != null && svc.enabled) {
-      // 偏移语义：正值 = 字幕延后显示，故查找时把进度往回拨。
-      cue = SubtitleService.cueAt(
-          ls.cues, position - Duration(milliseconds: svc.offsetMs));
+      // timing 负责偏移与帧率倍率；正值偏移 = 字幕延后，等价于把进度回拨。
+      cue = SubtitleService.cueAt(ls.cues, svc.timing.sourcePosition(position));
     }
     _subtitleRender.value =
         (cue: cue, color: svc.fontColor, size: svc.fontSize);
@@ -370,6 +388,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     if (idx == _current || idx < 0 || idx >= _streams.length) return;
     _seekPending = _controller?.position;
     setState(() => _current = idx);
+    _bindTimeline(_subtitle);
     _initController();
   }
 
@@ -436,6 +455,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
         currentSubtitleLabel: _subtitle == null
             ? '未加载'
             : '${_subtitle!.langLabel} · ${_subtitle!.source}',
+        currentPosition: () => _controller?.position ?? _position,
         onClose: () => setState(() => _subtitlePanelOpen = false),
       ),
     );
