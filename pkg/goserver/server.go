@@ -253,6 +253,7 @@ func (s *Server) Start() error {
 	// AV endpoints (MissAV/Jable/HohoJ for playback and download)
 	mux.HandleFunc("GET /api/av/sources", s.handleAVSources)
 	mux.HandleFunc("GET /api/av/search", s.handleAVSearch)
+	mux.HandleFunc("GET /api/av/ltx", s.handleAVLTX)
 	mux.HandleFunc("GET /api/av/detail/", s.handleAVDetail)
 	mux.HandleFunc("GET /api/av/probe/", s.handleAVProbe)
 	mux.HandleFunc("GET /api/av/resolve/", s.handleAVResolve)

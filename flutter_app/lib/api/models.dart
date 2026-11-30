@@ -403,3 +403,33 @@ class DownloadTask {
     }
   }
 }
+
+/// AV 数据源（JavGG / SEXTB 等）返回的条目，用于 LTX 专区等聚合列表。
+class AvVideo {
+  final String code;
+  final String title;
+  final String? coverUrl;
+  final String source;
+  final int? durationMinutes;
+
+  const AvVideo({
+    required this.code,
+    required this.title,
+    this.coverUrl,
+    required this.source,
+    this.durationMinutes,
+  });
+
+  factory AvVideo.fromJson(Map<String, dynamic> json) {
+    final durationNs = json['duration'];
+    return AvVideo(
+      code: (json['code'] as String?) ?? '',
+      title: (json['title'] as String?) ?? '',
+      coverUrl: json['cover_url'] as String?,
+      source: (json['source'] as String?) ?? '',
+      durationMinutes: durationNs is num && durationNs > 0
+          ? Duration(microseconds: durationNs ~/ 1000).inMinutes
+          : null,
+    );
+  }
+}

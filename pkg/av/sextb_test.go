@@ -167,6 +167,34 @@ func TestSextbSearch(t *testing.T) {
 	}
 }
 
+// TestSextbLTX 验证 LTX 枚举只保留 -rm/标题标记的命中并去重。
+func TestSextbLTX(t *testing.T) {
+	src, f, srv := newSextbSource(t)
+	vids, err := src.LTX(context.Background(), Query{Page: 1, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.gotForm != "ltx|1" {
+		t.Errorf("搜索请求 form=%q, want ltx|1", f.gotForm)
+	}
+	if len(vids) != 1 {
+		t.Fatalf("LTX 命中应为 1 条，得到 %d: %+v", len(vids), vids)
+	}
+	v := vids[0]
+	if v.Code != "FNS-278" || v.Source != "sextb" {
+		t.Errorf("字段错误: %+v", v)
+	}
+	if v.DetailURL != srv.URL+"/fns-278-rm" {
+		t.Errorf("DetailURL=%q", v.DetailURL)
+	}
+	if v.CoverURL != srv.URL+"/img/rm.jpg" {
+		t.Errorf("CoverURL=%q", v.CoverURL)
+	}
+	if !strings.Contains(v.Title, "特殊无码测试") {
+		t.Errorf("Title=%q", v.Title)
+	}
+}
+
 func TestSextbProbeVariants(t *testing.T) {
 	src, _, _ := newSextbSource(t)
 	p, err := src.Probe(context.Background(), "FNS-278")

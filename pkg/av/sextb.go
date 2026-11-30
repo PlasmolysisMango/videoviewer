@@ -95,6 +95,30 @@ func (s *SextbSource) Search(ctx context.Context, q Query) ([]Video, error) {
 	return applyLimit(videos, q.Limit), nil
 }
 
+// LTX 实现 LTXProvider：站内搜索 "ltx" 后只保留 LTX 命中（-rm slug /
+// 标题含 [LTX]、Reducing Mosaic、Decensored），按番号去重。
+func (s *SextbSource) LTX(ctx context.Context, q Query) ([]Video, error) {
+	q = q.normalized()
+	hits, _, err := s.ajaxSearch(ctx, "ltx", q.Page)
+	if err != nil {
+		return nil, err
+	}
+	videos := make([]Video, 0, len(hits))
+	seen := map[string]bool{}
+	for _, h := range hits {
+		if !sextbIsLTX(h) {
+			continue
+		}
+		v, ok := s.hitToVideo(h)
+		if !ok || seen[v.Code] {
+			continue
+		}
+		seen[v.Code] = true
+		videos = append(videos, v)
+	}
+	return applyLimit(videos, q.Limit), nil
+}
+
 // Latest 实现 Source：/new-releases 列表（分页 /pg-N）。
 func (s *SextbSource) Latest(ctx context.Context, q Query) ([]Video, error) {
 	q = q.normalized()
@@ -811,3 +835,4 @@ func sextbChallengeErr(u string, err error) error {
 var _ Source = (*SextbSource)(nil)
 var _ Prober = (*SextbSource)(nil)
 var _ VariantResolver = (*SextbSource)(nil)
+var _ LTXProvider = (*SextbSource)(nil)

@@ -25,6 +25,7 @@ import 'genre_screen.dart';
 import 'history_screen.dart';
 import 'list_detail_screen.dart';
 import 'log_screen.dart';
+import 'ltx_screen.dart';
 import 'movie_detail_screen.dart';
 import 'ranking_screen.dart';
 import 'search_screen.dart';
@@ -364,6 +365,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 () => const UserListsScreen()),
             _buildDrawerItem(context, Icons.newspaper, 'AACG 专栏',
                 () => const AacgSectionScreen()),
+            _buildDrawerItem(context, Icons.blur_off, 'LTX 专区',
+                () => const LtxScreen()),
             _buildDrawerItem(context, Icons.download_outlined, '下载',
                 () => const DownloadsScreen()),
             _buildDrawerItem(context, Icons.settings_outlined, '设置',

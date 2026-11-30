@@ -556,6 +556,30 @@ class JavDBClient {
     }
   }
 
+  /// LTX 专区：聚合各支持站的 LTX 片源（JavGG / SEXTB）。
+  /// 返回 {"videos": [...], "page": N, "sources": [...]}。
+  Future<Map<String, dynamic>> avLTX(
+      {int page = 1, int limit = 20, String? source}) async {
+    final params = <String, String>{
+      'page': page.toString(),
+      'limit': limit.toString(),
+    };
+    if (source != null && source.isNotEmpty) {
+      params['source'] = source;
+    }
+
+    final uri =
+        Uri.parse('$baseUrl/api/av/ltx').replace(queryParameters: params);
+    final response = await _http.get(uri, headers: _headers);
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body);
+    } else {
+      final error = jsonDecode(response.body);
+      throw Exception(error['error'] ?? 'AV LTX failed');
+    }
+  }
+
   Future<Map<String, dynamic>> avDetail(String code, {String? source}) async {
     final params = <String, String>{};
     if (source != null && source.isNotEmpty) {

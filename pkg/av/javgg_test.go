@@ -42,13 +42,15 @@ func stubJavgg(t *testing.T) (*httptest.Server, *[]string) {
 	var hits []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		hits = append(hits, r.Method+" "+r.URL.Path)
+		hits = append(hits, r.Method+" "+r.URL.RequestURI())
 		mu.Unlock()
 		origin := "http://" + r.Host
 
 		switch {
 		case r.URL.Path == "/":
 			_, _ = w.Write([]byte(javggSearchFixture))
+		case strings.HasPrefix(r.URL.Path, "/page/"):
+			_, _ = w.Write([]byte(`<html><body></body></html>`))
 		case r.URL.Path == "/jav/fns-278/":
 			_, _ = w.Write([]byte(javggPostFixture(origin + "/e/normalCode")))
 		case r.URL.Path == "/jav/fns-278-reduce-mosaic-ltx/":
@@ -194,6 +196,57 @@ func TestJavggDetail(t *testing.T) {
 	if len(v.Tags) != 1 || v.Tags[0] != "Drama" {
 		t.Fatalf("tags = %v", v.Tags)
 	}
+}
+
+// TestJavggLTX 验证 LTX 枚举只保留 LTX 文章、按番号去重且分页请求正确。
+func TestJavggLTX(t *testing.T) {
+	srv, hits := stubJavgg(t)
+	src := newJavggTestSource(t, srv)
+
+	videos, err := src.LTX(context.Background(), Query{Page: 1, Limit: 10})
+	if err != nil {
+		t.Fatalf("ltx: %v", err)
+	}
+	if len(videos) != 1 {
+		t.Fatalf("videos = %d, want 1: %+v", len(videos), videos)
+	}
+	v := videos[0]
+	if v.Code != "FNS-278" || v.Source != "javgg" {
+		t.Fatalf("bad ltx video: %+v", v)
+	}
+	if v.Title != "Reduce Mosaic LTX" {
+		t.Fatalf("title = %q", v.Title)
+	}
+	if !strings.HasSuffix(v.DetailURL, "/jav/fns-278-reduce-mosaic-ltx/") {
+		t.Fatalf("detail = %q", v.DetailURL)
+	}
+	if v.CoverURL != "https://javcode.net/fns-278-ltx.webp" {
+		t.Fatalf("cover = %q", v.CoverURL)
+	}
+
+	if !containsHit(*hits, "GET /?s=ltx") {
+		t.Fatalf("未按 ltx 关键词请求: %v", *hits)
+	}
+
+	empty, err := src.LTX(context.Background(), Query{Page: 2, Limit: 10})
+	if err != nil {
+		t.Fatalf("ltx page2: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("page2 videos = %d, want 0", len(empty))
+	}
+	if !containsHit(*hits, "GET /page/2/?s=ltx") {
+		t.Fatalf("未请求第 2 页: %v", *hits)
+	}
+}
+
+func containsHit(hits []string, want string) bool {
+	for _, h := range hits {
+		if h == want {
+			return true
+		}
+	}
+	return false
 }
 
 // TestJavggIsLTX 覆盖 LTX 识别规则。

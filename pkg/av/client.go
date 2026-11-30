@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -78,6 +79,17 @@ func (c *Client) Sources() []string {
 	out := make([]string, 0, len(c.sources))
 	for _, s := range c.sources {
 		out = append(out, s.Name())
+	}
+	return out
+}
+
+// LTXSources 返回支持 LTX 专区枚举的数据源名称（按优先级）。
+func (c *Client) LTXSources() []string {
+	out := make([]string, 0, 2)
+	for _, s := range c.sources {
+		if _, ok := s.(LTXProvider); ok {
+			out = append(out, s.Name())
+		}
 	}
 	return out
 }
@@ -153,6 +165,71 @@ func (c *Client) Latest(ctx context.Context, q Query) ([]Video, error) {
 	return applyLimit(merged, q.Limit), nil
 }
 
+// LTX 枚举 LTX 片源：并发遍历实现了 LTXProvider 的数据源，交错合并后按番号去重。
+// 单源失败不影响其他源；只要有一个源成功，就返回其（可能为空的）结果。
+func (c *Client) LTX(ctx context.Context, q Query) ([]Video, error) {
+	if len(c.sources) == 0 {
+		return nil, ErrNoSource
+	}
+	q = q.normalized()
+	if q.Source != "" {
+		if s, ok := c.byName[q.Source]; ok {
+			if _, ok := s.(LTXProvider); !ok {
+				return nil, fmt.Errorf("%w: source %q has no LTX listing", ErrNotImplemented, q.Source)
+			}
+		}
+	}
+	providers := make([]LTXProvider, 0, len(c.sources))
+	names := make([]string, 0, len(c.sources))
+	for _, s := range c.ordered(q.Source) {
+		p, ok := s.(LTXProvider)
+		if !ok {
+			continue
+		}
+		providers = append(providers, p)
+		names = append(names, s.Name())
+	}
+	if len(providers) == 0 {
+		return nil, fmt.Errorf("%w: no source supports LTX listing", ErrNotImplemented)
+	}
+
+	type call struct {
+		videos []Video
+		err    error
+	}
+	calls := make([]call, len(providers))
+	var wg sync.WaitGroup
+	for i, p := range providers {
+		wg.Add(1)
+		go func(i int, p LTXProvider) {
+			defer wg.Done()
+			videos, err := p.LTX(ctx, q)
+			calls[i] = call{videos: videos, err: err}
+		}(i, p)
+	}
+	wg.Wait()
+
+	var (
+		groups  [][]Video
+		lastErr error
+	)
+	for i, r := range calls {
+		if r.err != nil {
+			log.Printf("[av] source=%s ltx page=%d: %v", names[i], q.Page, r.err)
+			lastErr = r.err
+			continue
+		}
+		groups = append(groups, r.videos)
+	}
+	if len(groups) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("%w: no source supports LTX listing", ErrNotImplemented)
+	}
+	return applyLimit(interleaveDedup(groups), q.Limit), nil
+}
+
 // Detail 按番号获取元数据，按优先级返回首个成功结果。
 func (c *Client) Detail(ctx context.Context, code string, source string) (*Video, error) {
 	if len(c.sources) == 0 {
@@ -205,6 +282,12 @@ type Prober interface {
 // VariantResolver 是可选接口，数据源实现它即可支持按变体惰性加载。
 type VariantResolver interface {
 	ResolveVariant(ctx context.Context, code, variant string) ([]Stream, error)
+}
+
+// LTXProvider 是可选接口，数据源实现它即可在「LTX 专区」中枚举片源。
+type LTXProvider interface {
+	// LTX 按页返回该站点的 LTX 片源列表（由站点自身检索/筛选，不依赖关键词）。
+	LTX(ctx context.Context, q Query) ([]Video, error)
 }
 
 // Probe 轻量探测番号的可用变体（仅抓取 HTML，不拉取播放列表）。
@@ -398,6 +481,31 @@ func appendDedup(dst, src []Video) []Video {
 		dst = append(dst, v)
 	}
 	return dst
+}
+
+// interleaveDedup 按轮次交错拼接多个已排序列表，并按 Code 去重
+// （同番号保留靠前数据源的条目），使多源聚合的列表不会整页偏向单一站点。
+func interleaveDedup(groups [][]Video) []Video {
+	seen := map[string]bool{}
+	var out []Video
+	for i := 0; ; i++ {
+		more := false
+		for _, g := range groups {
+			if i >= len(g) {
+				continue
+			}
+			more = true
+			v := g[i]
+			if v.Code == "" || seen[v.Code] {
+				continue
+			}
+			seen[v.Code] = true
+			out = append(out, v)
+		}
+		if !more {
+			return out
+		}
+	}
 }
 
 // IsNotFound 便捷判定错误是否表示未找到资源。

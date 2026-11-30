@@ -3,6 +3,7 @@ package av
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -147,4 +148,146 @@ func concatSegs(idxs []int) []byte {
 		b.WriteString(fmt.Sprintf("SEGMENT-%d-DATA", i))
 	}
 	return b.Bytes()
+}
+
+// fakeLTXSource 是用于验证 Client.LTX 聚合/去重/容错逻辑的数据源桩。
+type fakeLTXSource struct {
+	name   string
+	videos []Video
+	err    error
+	calls  int
+}
+
+func (f *fakeLTXSource) Name() string { return f.name }
+
+func (f *fakeLTXSource) Search(context.Context, Query) ([]Video, error) {
+	return nil, ErrNotImplemented
+}
+
+func (f *fakeLTXSource) Latest(context.Context, Query) ([]Video, error) {
+	return nil, ErrNotImplemented
+}
+
+func (f *fakeLTXSource) Detail(context.Context, string) (*Video, error) {
+	return nil, fmt.Errorf("%w: fake detail", ErrNotFound)
+}
+
+func (f *fakeLTXSource) Resolve(context.Context, string) ([]Stream, error) {
+	return nil, ErrNoStream
+}
+
+func (f *fakeLTXSource) LTX(_ context.Context, q Query) ([]Video, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return applyLimit(f.videos, q.Limit), nil
+}
+
+func TestClientLTX(t *testing.T) {
+	ctx := context.Background()
+	a := &fakeLTXSource{name: "a", videos: []Video{{Code: "A-1"}, {Code: "A-2"}, {Code: "B-1"}}}
+	b := &fakeLTXSource{name: "b", videos: []Video{{Code: "B-1"}, {Code: "B-2"}, {Code: "B-3"}}}
+	bad := &fakeLTXSource{name: "bad", err: fmt.Errorf("%w: blocked", ErrChallenge)}
+	c, err := NewClient(ClientOptions{Sources: []Source{a, b, bad}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := strings.Join(c.LTXSources(), ","); got != "a,b,bad" {
+		t.Fatalf("LTXSources = %q, want a,b,bad", got)
+	}
+
+	videos, err := c.LTX(ctx, Query{Limit: 4})
+	if err != nil {
+		t.Fatalf("ltx: %v", err)
+	}
+	var codes []string
+	for _, v := range videos {
+		codes = append(codes, v.Code)
+	}
+	if got := strings.Join(codes, ","); got != "A-1,B-1,A-2,B-2" {
+		t.Fatalf("codes = %q, want 交错去重后 A-1,B-1,A-2,B-2", got)
+	}
+
+	filtered, err := c.LTX(ctx, Query{Source: "b"})
+	if err != nil {
+		t.Fatalf("ltx source=b: %v", err)
+	}
+	codes = codes[:0]
+	for _, v := range filtered {
+		codes = append(codes, v.Code)
+	}
+	if got := strings.Join(codes, ","); got != "B-1,B-2,B-3" {
+		t.Fatalf("filtered codes = %q", got)
+	}
+	if a.calls != 1 || bad.calls != 1 {
+		t.Fatalf("未按 source 过滤: a.calls=%d bad.calls=%d", a.calls, bad.calls)
+	}
+
+	allBad, err := NewClient(ClientOptions{Sources: []Source{
+		&fakeLTXSource{name: "x", err: fmt.Errorf("%w: blocked", ErrChallenge)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allBad.LTX(ctx, Query{}); !errors.Is(err, ErrChallenge) {
+		t.Fatalf("全部失败 err = %v, want ErrChallenge", err)
+	}
+
+	mixed, err := NewClient(ClientOptions{Sources: []Source{
+		&fakeLTXSource{name: "empty"},
+		&fakeLTXSource{name: "bad", err: fmt.Errorf("%w: blocked", ErrChallenge)},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	videos, err = mixed.LTX(ctx, Query{})
+	if err != nil || len(videos) != 0 {
+		t.Fatalf("部分成功应返回空结果且无错误: videos=%v err=%v", videos, err)
+	}
+}
+
+// TestClientLTXWithSiteSources 用真实 javgg/sextb 解析逻辑验证跨源合并与去重。
+func TestClientLTXWithSiteSources(t *testing.T) {
+	javSrv, _ := stubJavgg(t)
+	jg := newJavggTestSource(t, javSrv)
+
+	seSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ajax/search" {
+			_, _ = w.Write([]byte(`{"hits":[
+				{"code":"abc-123-rm","name":"[LTX] ABC-123 测试无码","poster":"/a.jpg","runtimes":100},
+				{"code":"fns-278-rm","name":"[LTX] FNS-278 与 javgg 重复","poster":"/b.jpg","runtimes":120}
+			],"totalPages":1}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(seSrv.Close)
+	hc, err := NewHTTPClient(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sx := NewSextbSource(hc, seSrv.URL)
+
+	c, err := NewClient(ClientOptions{Sources: []Source{jg, sx}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.LTXSources(), ","); got != "javgg,sextb" {
+		t.Fatalf("LTXSources = %q", got)
+	}
+
+	videos, err := c.LTX(context.Background(), Query{Limit: 10})
+	if err != nil {
+		t.Fatalf("ltx: %v", err)
+	}
+	var got []string
+	for _, v := range videos {
+		got = append(got, v.Code+"@"+v.Source)
+	}
+	want := "FNS-278@javgg,ABC-123@sextb"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("videos = %v, want %s", got, want)
+	}
 }

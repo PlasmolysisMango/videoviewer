@@ -1030,6 +1030,33 @@ func (s *Server) handleAVSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleAVLTX 枚举 LTX 专区片源：GET /api/av/ltx?page=&limit=&source=
+// 各站点自行检索/筛选 LTX 文章，Client 交错合并多源结果并按番号去重。
+func (s *Server) handleAVLTX(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page <= 0 {
+		page = 1
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 20
+	}
+	source := r.URL.Query().Get("source")
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	videos, err := s.av.LTX(ctx, av.Query{Page: page, Limit: limit, Source: source})
+	if err != nil {
+		writeAVError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"videos":  videos,
+		"page":    page,
+		"sources": s.av.LTXSources(),
+	})
+}
+
 // writeAVError 把 av 包错误映射为 HTTP 状态：未找到 → 404；
 // Cloudflare 质询（cf_clearance 缺失/过期/换 IP）→ 502；其余 → 500。
 func writeAVError(w http.ResponseWriter, err error) {
@@ -1529,7 +1556,8 @@ func (s *Server) handleHlsSegment(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAVSources(w http.ResponseWriter, r *http.Request) {
 	sources := s.av.Sources()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sources": sources,
+		"sources":     sources,
+		"ltx_sources": s.av.LTXSources(),
 	})
 }
 

@@ -83,6 +83,42 @@ func (s *JavggSource) Search(ctx context.Context, q Query) ([]Video, error) {
 	return applyLimit(javggSearchVideos(doc, s.base), q.Limit), nil
 }
 
+// LTX 实现 LTXProvider：用站内搜索枚举 LTX 文章（slug/标题含 LTX 标记），
+// 按番号去重后返回；同一番号的普通版文章会被过滤掉。
+func (s *JavggSource) LTX(ctx context.Context, q Query) ([]Video, error) {
+	q = q.normalized()
+	body, err := s.http.GetWithRetry(ctx, s.searchURL("ltx", q.Page), s.base+"/", 2)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	var (
+		videos []Video
+		seen   = map[string]bool{}
+	)
+	for _, it := range javggParseItems(doc, s.base) {
+		if !it.post.ltx {
+			continue
+		}
+		code := javggPostCode(it.post)
+		if code == "" || seen[code] {
+			continue
+		}
+		seen[code] = true
+		videos = append(videos, Video{
+			Code:      code,
+			Title:     stripCodeFromTitle(it.post.title, code),
+			CoverURL:  it.cover,
+			DetailURL: it.post.url,
+			Source:    s.Name(),
+		})
+	}
+	return applyLimit(videos, q.Limit), nil
+}
+
 // Latest 实现 Source：首页“New JAV”区块（article.item）。
 func (s *JavggSource) Latest(ctx context.Context, q Query) ([]Video, error) {
 	q = q.normalized()
@@ -511,3 +547,4 @@ func hostHasSuffix(host, suffix string) bool {
 var _ Source = (*JavggSource)(nil)
 var _ Prober = (*JavggSource)(nil)
 var _ VariantResolver = (*JavggSource)(nil)
+var _ LTXProvider = (*JavggSource)(nil)
