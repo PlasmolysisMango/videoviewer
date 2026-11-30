@@ -276,7 +276,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   }
 
   /// 支持 LTX 变体的片源：首个可用源没有 LTX 时定向补探这些源，
-  /// 找到就优先展示（不逐源扫描，避免 sextb 的 CF 质询拖慢探测）。
+  /// 找到就优先展示（不逐源扫描，避免额外源探测拖慢播放）。
   static const _ltxSources = ['javgg'];
 
   /// 逐源探测可用变体：当前源返回空/失败即换下一源，全部无结果时进入
@@ -409,7 +409,6 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     'missav': 'MissAV',
     'jable': 'Jable',
     'hohoj': 'HohoJ',
-    'sextb': 'SEXTB',
     'javgg': 'JavGG',
   };
 

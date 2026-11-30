@@ -69,7 +69,7 @@ class _HlsPlayerScreenState extends State<HlsPlayerScreen> {
         '${Uri(queryParameters: params).query}';
   }
 
-  /// MP4 直链（sextb 等第三方托管）无需 hls.js，直接交给 video 元素。
+  /// MP4 直链（format=mp4）无需 hls.js，直接交给 video 元素。
   bool _isDirect(VideoStream s) =>
       s.format == 'mp4' || !s.url.toLowerCase().contains('.m3u8');
 

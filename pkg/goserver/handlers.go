@@ -1289,18 +1289,10 @@ func imageHostAllowed(host string) bool {
 	return false
 }
 
-// avMediaHostSuffixes 是 AV 源（如 sextb）第三方托管 CDN 的静态白名单：
+// avMediaHostSuffixes 是 AV 源第三方托管 CDN 的静态白名单：
 // 这些主机提供 MP4 直链/嵌入页，Web 端经 /api/hls/segment 中继时需放行。
 // 只允许固定后缀，绝不透传任意 URL（防 SSRF / 开放代理）。
 var avMediaHostSuffixes = []string{
-	"streamtape.net", "streamtape.com", "streamtape.to", // streamtape 主域与 CDN
-	"tapecontent.net",
-	"turboplayers.xyz",
-	"dsvplay.com",
-	"hglink.to",
-	"ryderjet.com",
-	"upn.one",
-	"strp2p.com",
 	"97bf1.com", // JavGG（abjav 播放器）的 HLS CDN
 }
 

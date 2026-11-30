@@ -227,7 +227,7 @@ class _LtxScreenState extends State<LtxScreen> {
         ),
         const SizedBox(height: 6),
         Text(
-          '数据来自上游站点（${_sources.isEmpty ? 'JavGG / SEXTB' : _sources.map(_sourceLabel).join(' / ')}）的站内检索；'
+          '数据来自上游站点（${_sources.isEmpty ? 'JavGG' : _sources.map(_sourceLabel).join(' / ')}）的站内检索；'
           '若站点触发 Cloudflare 验证或暂无更新，可稍后重试。',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 12, color: hint, height: 1.5),
@@ -410,8 +410,6 @@ String _sourceLabel(String source) {
   switch (source) {
     case 'javgg':
       return 'JavGG';
-    case 'sextb':
-      return 'SEXTB';
     case 'missav':
       return 'MissAV';
     case 'jable':
@@ -427,8 +425,6 @@ Color _sourceColor(String source) {
   switch (source) {
     case 'javgg':
       return Colors.blue.shade700;
-    case 'sextb':
-      return Colors.purple.shade600;
     default:
       return Colors.grey.shade700;
   }

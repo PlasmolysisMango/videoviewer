@@ -67,7 +67,7 @@ type Stream struct {
 	Uncensored bool `json:"uncensored,omitempty"`
 	// CNSub 该流来自中文字幕变体页。
 	CNSub bool `json:"cnsub,omitempty"`
-	// LTX 该流来自 sextb 的 LTX Decensored（[LTX] [Reducing Mosaic]）变体。
+	// LTX 该流来自 LTX 无码变体。
 	LTX bool `json:"ltx,omitempty"`
 	// Format 媒体格式："hls"（m3u8）或 "mp4"（直链）；空视为 hls。
 	Format string `json:"format,omitempty"`

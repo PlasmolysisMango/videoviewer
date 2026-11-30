@@ -155,7 +155,6 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("goserver: cf store fallback to memory: %v", derr)
 	}
 	avOpts.HTTP.CookieProvider = cfStore.Provider()
-	avOpts.SextbDomain = os.Getenv("SEXTB_BASE")
 	avOpts.JavggBase = os.Getenv("JAVGG_BASE")
 	avClient, err := av.NewClient(avOpts)
 	if err != nil {

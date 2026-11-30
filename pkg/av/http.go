@@ -242,24 +242,6 @@ func (c *HTTPClient) PostJSON(ctx context.Context, rawurl string, headers map[st
 	return body, err
 }
 
-// PostForm 以 application/x-www-form-urlencoded 提交表单，返回响应体。
-// 用于 sextb 的 /ajax/search 与 /ajax/player 等站内 AJAX 接口（同样经过 CF 凭证注入）。
-func (c *HTTPClient) PostForm(ctx context.Context, rawurl, referer string, form url.Values, headers map[string]string) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodPost, rawurl, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	if referer != "" {
-		req.Header.Set("Referer", referer)
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	body, _, err := c.do(ctx, req)
-	return body, err
-}
-
 // OpenStream 发起 GET 并返回未读取的响应体，用于 MP4 直链等大文件流式下载。
 // 调用方负责关闭 resp.Body；Range 非空时设置 Range 头（续传）。非 2xx 时关闭响应体并返回 *HTTPError。
 func (c *HTTPClient) OpenStream(ctx context.Context, rawurl, referer, rangeHdr string) (*http.Response, error) {

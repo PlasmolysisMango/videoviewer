@@ -24,21 +24,19 @@ type Client struct {
 type ClientOptions struct {
 	// HTTP 传给内部 HTTPClient；零值时使用默认。
 	HTTP Options
-	// Sources 指定要注册的数据源构造列表。为空时使用默认（missav → jable → hohoj → javgg → sextb）。
+	// Sources 指定要注册的数据源构造列表。为空时使用默认（missav → jable → hohoj → javgg）。
 	// 顺序即优先级。
 	Sources []Source
-	// MissAVDomain / JableDomain / HohoJDomain / JavggBase / SextbDomain 覆盖默认站点地址
+	// MissAVDomain / JableDomain / HohoJDomain / JavggBase 覆盖默认站点地址
 	// （仅在 Sources 为空时使用）。
 	MissAVDomain string
 	JableDomain  string
 	HohoJDomain  string
 	JavggBase    string
-	SextbDomain  string
 }
 
-// NewClient 构造 Client。默认注册 missav、jable、hohoj、javgg、sextb 五个数据源。
-// javgg 提供 LTX 无码片源，置于 sextb 之前：sextb 受 Cloudflare 托管质询保护，
-// 放在末位避免拖慢既有探测。
+// NewClient 构造 Client。默认注册 missav、jable、hohoj、javgg 四个数据源。
+// javgg 提供 LTX 无码片源，置于末位以免影响既有探测的优先级。
 func NewClient(opt ClientOptions) (*Client, error) {
 	hc, err := NewHTTPClient(opt.HTTP)
 	if err != nil {
@@ -53,7 +51,6 @@ func NewClient(opt ClientOptions) (*Client, error) {
 			NewJableSource(hc, opt.JableDomain),
 			NewHohoJSource(hc, opt.HohoJDomain),
 			NewJavggSource(hc, opt.JavggBase),
-			NewSextbSource(hc, opt.SextbDomain),
 		}
 	}
 	for _, s := range sources {
@@ -390,7 +387,7 @@ func (c *Client) Download(ctx context.Context, code string, dstDir string, opt D
 	}
 
 	start := time.Now()
-	// 直链 MP4（如 sextb 的托管源）：流式落盘 + Range 续传，无需分片与转封装。
+	// 直链 MP4：流式落盘 + Range 续传，无需分片与转封装。
 	if stream.Format == "mp4" || !isHLSURL(stream.URL) {
 		mp4Path := filepath.Join(dstDir, code+".mp4")
 		size, ctype, derr := downloadDirect(ctx, c.http, stream, mp4Path, opt)

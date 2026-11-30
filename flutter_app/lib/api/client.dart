@@ -556,7 +556,7 @@ class JavDBClient {
     }
   }
 
-  /// LTX 专区：聚合各支持站的 LTX 片源（JavGG / SEXTB）。
+  /// LTX 专区：聚合各支持站的 LTX 片源（JavGG）。
   /// 返回 {"videos": [...], "page": N, "sources": [...]}。
   Future<Map<String, dynamic>> avLTX(
       {int page = 1, int limit = 20, String? source}) async {

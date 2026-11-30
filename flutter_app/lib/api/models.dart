@@ -211,7 +211,7 @@ class VideoStream {
   final String? source;
   final bool? uncensored; // 来自无码变体页
   final bool? cnsub; // 来自中文字幕变体页
-  final bool? ltx; // 来自 LTX 无码变体（sextb 独有）
+  final bool? ltx; // 来自 LTX 无码变体
   final String? format; // hls / mp4；mp4 为第三方托管直链
 
   VideoStream({
@@ -404,7 +404,7 @@ class DownloadTask {
   }
 }
 
-/// AV 数据源（JavGG / SEXTB 等）返回的条目，用于 LTX 专区等聚合列表。
+/// AV 数据源（JavGG 等）返回的条目，用于 LTX 专区等聚合列表。
 class AvVideo {
   final String code;
   final String title;

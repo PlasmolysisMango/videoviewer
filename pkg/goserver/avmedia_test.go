@@ -11,10 +11,8 @@ import (
 
 func TestAVMediaHostAllowlist(t *testing.T) {
 	allowed := []string{
-		"https://tapecontent.net/get_video?id=1",
-		"https://abc.streamtape.net/e/x",
-		"https://turboplayers.xyz/embed/1",
-		"https://x.dsvplay.com/v",
+		"https://abc.97bf1.com/hls/index.m3u8",
+		"https://97bf1.com/v",
 	}
 	s := &Server{imgClient: http.DefaultClient}
 	for _, raw := range allowed {
@@ -25,7 +23,8 @@ func TestAVMediaHostAllowlist(t *testing.T) {
 	}
 	denied := []string{
 		"https://evil.example/x.mp4",
-		"https://streamtape.net.evil.com/x",
+		"https://tapecontent.net/get_video?id=1",
+		"https://97bf1.com.evil.com/x",
 		"file:///etc/passwd",
 	}
 	for _, raw := range denied {

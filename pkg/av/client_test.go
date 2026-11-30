@@ -248,33 +248,21 @@ func TestClientLTX(t *testing.T) {
 	}
 }
 
-// TestClientLTXWithSiteSources 用真实 javgg/sextb 解析逻辑验证跨源合并与去重。
+// TestClientLTXWithSiteSources 用真实 javgg 解析逻辑 + 桩源验证跨源合并与去重。
 func TestClientLTXWithSiteSources(t *testing.T) {
 	javSrv, _ := stubJavgg(t)
 	jg := newJavggTestSource(t, javSrv)
 
-	seSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ajax/search" {
-			_, _ = w.Write([]byte(`{"hits":[
-				{"code":"abc-123-rm","name":"[LTX] ABC-123 测试无码","poster":"/a.jpg","runtimes":100},
-				{"code":"fns-278-rm","name":"[LTX] FNS-278 与 javgg 重复","poster":"/b.jpg","runtimes":120}
-			],"totalPages":1}`))
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(seSrv.Close)
-	hc, err := NewHTTPClient(Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sx := NewSextbSource(hc, seSrv.URL)
+	mirror := &fakeLTXSource{name: "mirror", videos: []Video{
+		{Code: "ABC-123", Source: "mirror"},
+		{Code: "FNS-278", Source: "mirror"}, // 与 javgg 重复，应被去重
+	}}
 
-	c, err := NewClient(ClientOptions{Sources: []Source{jg, sx}})
+	c, err := NewClient(ClientOptions{Sources: []Source{jg, mirror}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(c.LTXSources(), ","); got != "javgg,sextb" {
+	if got := strings.Join(c.LTXSources(), ","); got != "javgg,mirror" {
 		t.Fatalf("LTXSources = %q", got)
 	}
 
@@ -286,7 +274,7 @@ func TestClientLTXWithSiteSources(t *testing.T) {
 	for _, v := range videos {
 		got = append(got, v.Code+"@"+v.Source)
 	}
-	want := "FNS-278@javgg,ABC-123@sextb"
+	want := "FNS-278@javgg,ABC-123@mirror"
 	if strings.Join(got, ",") != want {
 		t.Fatalf("videos = %v, want %s", got, want)
 	}

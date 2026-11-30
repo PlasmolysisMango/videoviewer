@@ -6,60 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strings"
 	"testing"
 )
-
-func TestPostFormEncodesAndInjectsCF(t *testing.T) {
-	var got struct {
-		method, ctype, referer, xhr, cookie, body string
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		got.method = r.Method
-		got.ctype = r.Header.Get("Content-Type")
-		got.referer = r.Header.Get("Referer")
-		got.xhr = r.Header.Get("X-Requested-With")
-		got.cookie = r.Header.Get("Cookie")
-		got.body = string(b)
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	defer srv.Close()
-
-	hc, err := NewHTTPClient(Options{
-		CFCookies: map[string]CFCredential{
-			hostOf(t, srv.URL): {Cookie: "cf_clearance=S", UA: "locked-ua"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := hc.PostForm(context.Background(), srv.URL+"/ajax/search", srv.URL+"/",
-		url.Values{"q": {"FNS-278"}, "page": {"2"}},
-		map[string]string{"X-Requested-With": "XMLHttpRequest"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(body) != `{"ok":true}` {
-		t.Errorf("body=%q", body)
-	}
-	if got.method != http.MethodPost {
-		t.Errorf("method=%q", got.method)
-	}
-	if !strings.HasPrefix(got.ctype, "application/x-www-form-urlencoded") {
-		t.Errorf("content-type=%q", got.ctype)
-	}
-	if got.referer != srv.URL+"/" || got.xhr != "XMLHttpRequest" {
-		t.Errorf("headers referer=%q xhr=%q", got.referer, got.xhr)
-	}
-	if got.cookie != "cf_clearance=S" {
-		t.Errorf("CF cookie 未注入: %q", got.cookie)
-	}
-	if got.body != "page=2&q=FNS-278" {
-		t.Errorf("form 编码错误: %q", got.body)
-	}
-}
 
 func TestOpenStreamRangeAndReferer(t *testing.T) {
 	var gotRange, gotReferer string
@@ -73,7 +21,7 @@ func TestOpenStreamRangeAndReferer(t *testing.T) {
 	defer srv.Close()
 
 	hc, _ := NewHTTPClient(Options{})
-	resp, err := hc.OpenStream(context.Background(), srv.URL+"/get_video.mp4", "https://sextb.net/", "bytes=100-")
+	resp, err := hc.OpenStream(context.Background(), srv.URL+"/get_video.mp4", "https://example.com/", "bytes=100-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +29,7 @@ func TestOpenStreamRangeAndReferer(t *testing.T) {
 	if resp.StatusCode != http.StatusPartialContent {
 		t.Errorf("status=%d", resp.StatusCode)
 	}
-	if gotRange != "bytes=100-" || gotReferer != "https://sextb.net/" {
+	if gotRange != "bytes=100-" || gotReferer != "https://example.com/" {
 		t.Errorf("range=%q referer=%q", gotRange, gotReferer)
 	}
 	b, _ := io.ReadAll(resp.Body)
