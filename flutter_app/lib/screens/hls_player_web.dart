@@ -69,9 +69,25 @@ class _HlsPlayerScreenState extends State<HlsPlayerScreen> {
         '${Uri(queryParameters: params).query}';
   }
 
+  /// MP4 直链（sextb 等第三方托管）无需 hls.js，直接交给 video 元素。
+  bool _isDirect(VideoStream s) =>
+      s.format == 'mp4' || !s.url.toLowerCase().contains('.m3u8');
+
+  /// MP4 直链同样经后端媒体中继（浏览器无法伪造 Referer，且后端有主机白名单）。
+  String _segmentUrl(VideoStream s) {
+    final params = <String, String>{'u': s.url};
+    if (s.referer != null && s.referer!.isNotEmpty) {
+      params['ref'] = s.referer!;
+    }
+    return '${BackendLauncher.baseUrl}/api/hls/segment?'
+        '${Uri(queryParameters: params).query}';
+  }
+
   void _initPlayer() {
+    final stream = _streams[_current];
+    final direct = _isDirect(stream);
     final ctor = js.context['Hls'];
-    if (ctor == null) {
+    if (!direct && ctor == null) {
       setState(() {
         _error = 'hls.js 未加载，请检查网络（CDN 脚本不可达）';
         _loading = false;
@@ -129,6 +145,20 @@ class _HlsPlayerScreenState extends State<HlsPlayerScreen> {
     try {
       _hls?.callMethod('destroy');
     } catch (_) {}
+    _hls = null;
+
+    if (direct) {
+      final video = _video!;
+      video.src = _segmentUrl(stream);
+      video.load();
+      video.onCanPlay.first.then((_) {
+        if (!mounted) return;
+        setState(() => _loading = false);
+        video.play();
+      });
+      return;
+    }
+
     final hls = js.JsObject(ctor, []);
     _hls = hls;
     hls.callMethod('loadSource', [_proxyUrl(_streams[_current])]);

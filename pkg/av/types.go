@@ -49,11 +49,11 @@ func durEmpty(s string) string {
 	return s
 }
 
-// Stream 表示一路可播放的媒体流（HLS）。
+// Stream 表示一路可播放的媒体流（HLS 或直链 MP4）。
 type Stream struct {
-	// URL m3u8 播放列表地址（已解析为绝对地址）。
+	// URL m3u8 播放列表地址或 MP4 直链（已解析为绝对地址）。
 	URL string `json:"url"`
-	// Bandwidth 带宽（bps），来自 EXT-X-STREAM-INF。
+	// Bandwidth 带宽（bps），来自 EXT-X-STREAM-INF；直链为 0。
 	Bandwidth int `json:"bandwidth"`
 	// Resolution 分辨率，如 "1920x1080"。
 	Resolution string `json:"resolution"`
@@ -67,12 +67,16 @@ type Stream struct {
 	Uncensored bool `json:"uncensored,omitempty"`
 	// CNSub 该流来自中文字幕变体页。
 	CNSub bool `json:"cnsub,omitempty"`
+	// LTX 该流来自 sextb 的 LTX Decensored（[LTX] [Reducing Mosaic]）变体。
+	LTX bool `json:"ltx,omitempty"`
+	// Format 媒体格式："hls"（m3u8）或 "mp4"（直链）；空视为 hls。
+	Format string `json:"format,omitempty"`
 }
 
 // VariantInfo 描述一个视频番号的可用片源变体（轻量探测结果，不含实际流 URL）。
 // 用于前端在详情页展示变体按钮，用户点击后才按需拉取实际流。
 type VariantInfo struct {
-	// Kind 变体类型："uncensored" / "cnsub" / "normal"。
+	// Kind 变体类型："uncensored" / "ltx" / "cnsub" / "normal"。
 	Kind string `json:"kind"`
 	// Label 人类可读的变体名称。
 	Label string `json:"label"`
@@ -132,7 +136,7 @@ type DownloadOptions struct {
 	MinQualityHeight int
 	// Source 指定数据源（如 "missav"）；空表示按 Client 优先级自动选择。
 	Source string
-	// Variant 指定片源变体（"uncensored" / "cnsub" / "normal"）；空表示默认全量解析。
+	// Variant 指定片源变体（"uncensored" / "ltx" / "cnsub" / "normal"）；空表示默认全量解析。
 	Variant string
 	// Concurrency 分片下载并发数，默认 8。
 	Concurrency int

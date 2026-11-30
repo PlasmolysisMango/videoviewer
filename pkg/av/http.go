@@ -165,8 +165,8 @@ func NewHTTPClient(opt Options) (*HTTPClient, error) {
 	return c, nil
 }
 
-// do 执行一次请求，注入浏览器头，返回响应体字节。
-func (c *HTTPClient) do(ctx context.Context, req *http.Request) ([]byte, *http.Response, error) {
+// prepare 注入上下文、浏览器特征头与 CF 凭证。
+func (c *HTTPClient) prepare(ctx context.Context, req *http.Request) *http.Request {
 	req = req.WithContext(ctx)
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", c.ua)
@@ -192,6 +192,12 @@ func (c *HTTPClient) do(ctx context.Context, req *http.Request) ([]byte, *http.R
 			}
 		}
 	}
+	return req
+}
+
+// do 执行一次请求，注入浏览器头，返回响应体字节。
+func (c *HTTPClient) do(ctx context.Context, req *http.Request) ([]byte, *http.Response, error) {
+	req = c.prepare(ctx, req)
 
 	resp, err := c.doer.Do(req)
 	if err != nil {
@@ -234,6 +240,51 @@ func (c *HTTPClient) PostJSON(ctx context.Context, rawurl string, headers map[st
 	}
 	body, _, err := c.do(ctx, req)
 	return body, err
+}
+
+// PostForm 以 application/x-www-form-urlencoded 提交表单，返回响应体。
+// 用于 sextb 的 /ajax/search 与 /ajax/player 等站内 AJAX 接口（同样经过 CF 凭证注入）。
+func (c *HTTPClient) PostForm(ctx context.Context, rawurl, referer string, form url.Values, headers map[string]string) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodPost, rawurl, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	body, _, err := c.do(ctx, req)
+	return body, err
+}
+
+// OpenStream 发起 GET 并返回未读取的响应体，用于 MP4 直链等大文件流式下载。
+// 调用方负责关闭 resp.Body；Range 非空时设置 Range 头（续传）。非 2xx 时关闭响应体并返回 *HTTPError。
+func (c *HTTPClient) OpenStream(ctx context.Context, rawurl, referer, rangeHdr string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, rawurl, nil)
+	if err != nil {
+		return nil, err
+	}
+	if referer != "" {
+		req.Header.Set("Referer", referer)
+	}
+	if rangeHdr != "" {
+		req.Header.Set("Range", rangeHdr)
+	}
+	req = c.prepare(ctx, req)
+
+	resp, err := c.doer.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return nil, &HTTPError{Status: resp.StatusCode, URL: rawurl, Snippet: snippet(string(body))}
+	}
+	return resp, nil
 }
 
 // GetWithRetry 在可重试错误（429/5xx/网络错误）时按指数退避重试。

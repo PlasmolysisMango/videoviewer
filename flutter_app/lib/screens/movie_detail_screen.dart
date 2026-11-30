@@ -275,8 +275,12 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     }
   }
 
-  /// 逐源探测可用变体：当前源返回空/失败即换下一源（missav → jable →
-  /// hohoj），全部无结果时进入“无播放源”状态。探测不阻塞详情页。
+  /// 支持 LTX 变体的片源：首个可用源没有 LTX 时定向补探这些源，
+  /// 找到就优先展示（不逐源扫描，避免 sextb 的 CF 质询拖慢探测）。
+  static const _ltxSources = ['javgg'];
+
+  /// 逐源探测可用变体：当前源返回空/失败即换下一源，全部无结果时进入
+  /// “无播放源”状态。探测不阻塞详情页。
   Future<void> _probeVariants() async {
     final number = widget.movieNumber;
     if (number.isEmpty) return;
@@ -284,31 +288,61 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     final srcAtStart = _selectedSource;
     // 探测顺序：当前选中源优先，其余按 _availableSources 顺序
     final order = _sourceOrder(startWith: srcAtStart);
+    ({String source, List<String> kinds})? firstHit;
     for (final source in order) {
-      Map<String, dynamic> result;
-      try {
-        result = await _client.avProbe(number, source: source);
-      } catch (e) {
-        AppLogger.info('Probe $number on $source failed: $e');
-        continue; // 探测失败视为此源不可用，换下一源
-      }
+      final kinds = await _probeKinds(number, source);
       if (gen != _probeGeneration || !mounted) return; // 已被新探测/切源作废
-      final kinds = _kindsFromProbe(result);
       if (kinds.isEmpty) continue; // 此源无此片，换下一源
-      setState(() {
-        if (_selectedSource != source) _selectedSource = source;
-        _availableVariants = kinds;
-        if (!kinds.contains(_selectedVariant)) {
-          _selectedVariant = kinds.first;
+      if (kinds.contains('ltx')) {
+        _applyProbe(source, kinds);
+        return;
+      }
+      firstHit ??= (source: source, kinds: kinds);
+    }
+    if (firstHit != null) {
+      // 首个可用源没有 LTX：定向探测 LTX 源，找到 LTX 则切换过去。
+      for (final source in _ltxSources) {
+        if (source == firstHit.source || !_availableSources.contains(source)) {
+          continue;
         }
-        _noSource = false;
-      });
-      AppLogger.info('Probed variants for $number on $source: $kinds');
+        final kinds = await _probeKinds(number, source);
+        if (gen != _probeGeneration || !mounted) return;
+        if (kinds.contains('ltx')) {
+          _applyProbe(source, kinds);
+          return;
+        }
+      }
+      _applyProbe(firstHit.source, firstHit.kinds);
       return;
     }
-    if (gen != _probeGeneration || !mounted) return;
     setState(() => _noSource = true); // 所有源都没有可用变体
     AppLogger.info('No playable source for $number');
+  }
+
+  /// 探测单个源的可用变体；失败或无结果返回空列表。
+  Future<List<String>> _probeKinds(String number, String source) async {
+    try {
+      final result = await _client.avProbe(number, source: source);
+      return _kindsFromProbe(result);
+    } catch (e) {
+      AppLogger.info('Probe $number on $source failed: $e');
+      return const [];
+    }
+  }
+
+  void _applyProbe(String source, List<String> kinds) {
+    setState(() {
+      if (_selectedSource != source) {
+        _selectedSource = source;
+        _streamsByVariant = {}; // 源切换后旧的已解析流不再适用
+      }
+      _availableVariants = kinds;
+      if (!kinds.contains(_selectedVariant)) {
+        _selectedVariant = kinds.first;
+      }
+      _noSource = false;
+    });
+    AppLogger.info('Probed variants on $source: $kinds');
   }
 
   /// 源尝试顺序：startWith（当前源）优先，其余按 _availableSources 顺序。
@@ -320,9 +354,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     ];
   }
 
-  /// 从 probe 响应提取可用变体（按 无码→中字→原片 排序）。
+  /// 从 probe 响应提取可用变体（按 LTX→无码→中字→原片 排序）。
   static List<String> _kindsFromProbe(Map<String, dynamic> result) {
-    const order = ['uncensored', 'cnsub', 'normal'];
+    const order = ['ltx', 'uncensored', 'cnsub', 'normal'];
     final kinds = <String>[];
     for (final v in (result['variants'] as List? ?? const [])) {
       final m = v as Map<String, dynamic>;
@@ -364,6 +398,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
 
   /// 片源变体显示名（MissAV 里无码/中字/原片是不同的视频）。
   static const _variantLabels = {
+    'ltx': 'LTX 无码',
     'uncensored': '无码',
     'cnsub': '中字',
     'normal': '原片',
@@ -374,6 +409,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     'missav': 'MissAV',
     'jable': 'Jable',
     'hohoj': 'HohoJ',
+    'sextb': 'SEXTB',
+    'javgg': 'JavGG',
   };
 
   /// 切换片源站点时重置变体状态。

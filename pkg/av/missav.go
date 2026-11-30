@@ -316,6 +316,8 @@ func variantFromSlug(slug, code string) (string, bool) {
 // variantLabel 返回变体的展示名。
 func variantLabel(kind string) string {
 	switch kind {
+	case "ltx":
+		return "LTX 无码"
 	case "uncensored":
 		return "无码"
 	case "cnsub":
@@ -386,9 +388,9 @@ func variantMatchesKind(candidateKind, targetVariant string) bool {
 	return false
 }
 
-// sortVariants 按优先级排序变体：无码 > 中字 > 原片。
+// sortVariants 按优先级排序变体：LTX > 无码 > 中字 > 原片。
 func sortVariants(variants []VariantInfo) {
-	priority := map[string]int{"uncensored": 0, "cnsub": 1, "normal": 2}
+	priority := map[string]int{"ltx": 0, "uncensored": 1, "cnsub": 2, "normal": 3}
 	for i := 0; i < len(variants)-1; i++ {
 		for j := i + 1; j < len(variants); j++ {
 			if priority[variants[i].Kind] > priority[variants[j].Kind] {

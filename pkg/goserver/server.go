@@ -12,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -63,8 +65,12 @@ type Server struct {
 	// imgClient 转发 Web 前端的图片请求（绕过第三方 CDN 的 CORS 限制）。
 	imgClient  *http.Client
 	httpServer *http.Server
-	mu         sync.Mutex
-	running    bool
+
+	// cfStore 持久化 /api/av/cf-cookie 注入的 Cloudflare 凭证（跨重启复用）。
+	cfStore *av.CFStore
+
+	mu      sync.Mutex
+	running bool
 
 	// AV 探测结果缓存（key="source|code"，见 handleAVProbe）：上游站点
 	// 抓取重而探测结果变化慢，详情页反复进出时复用。
@@ -140,6 +146,17 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("goserver: browser profile init failed (%v), falling back to std transport", err)
 		avOpts.HTTP = av.Options{Proxy: cfg.Proxy}
 	}
+	// CF 凭证持久化：前端通过 /api/av/cf-cookie 注入的 cf_clearance（与出口 IP+UA 绑定）
+	// 写入 dataDir 下的 cf_cookies.json，重启后仍生效。
+	cfStore := av.NewCFStore("")
+	if dir, derr := storageDir(); derr == nil {
+		cfStore = av.NewCFStore(filepath.Join(dir, "cf_cookies.json"))
+	} else {
+		log.Printf("goserver: cf store fallback to memory: %v", derr)
+	}
+	avOpts.HTTP.CookieProvider = cfStore.Provider()
+	avOpts.SextbDomain = os.Getenv("SEXTB_BASE")
+	avOpts.JavggBase = os.Getenv("JAVGG_BASE")
 	avClient, err := av.NewClient(avOpts)
 	if err != nil {
 		return nil, err
@@ -180,6 +197,7 @@ func New(cfg Config) (*Server, error) {
 		av:        avClient,
 		aacg:      aacgClient,
 		aacgKnown: loadAacgTargets(),
+		cfStore:   cfStore,
 		cfg:       cfg,
 		imgClient: imgClient,
 		username:  savedUser,

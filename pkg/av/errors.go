@@ -16,4 +16,7 @@ var (
 	ErrSourceNotFound = errors.New("av: source not found")
 	// ErrNotImplemented 表示该数据源不支持此项能力。
 	ErrNotImplemented = errors.New("av: capability not implemented by source")
+	// ErrChallenge 表示目标站点返回了 Cloudflare 人机质询（403/503 挑战页），
+	// 需要更新 cf_clearance（与出口 IP + UA 绑定）后重试。
+	ErrChallenge = errors.New("av: blocked by site challenge (need fresh cf cookie)")
 )

@@ -76,7 +76,7 @@ func ogImage(html string) string {
 }
 
 func cleanText(s string) string {
-	r := strings.NewReplacer("&amp;", "&", "&quot;", `"`, "&#039;", "'", "&lt;", "<", "&gt;", ">", "&nbsp;", " ")
+	r := strings.NewReplacer("&amp;", "&", "&quot;", `"`, "&#039;", "'", "&lt;", "<", "&gt;", ">", "&nbsp;", " ", "&ndash;", "–", "&mdash;", "—")
 	return strings.TrimSpace(r.Replace(s))
 }
 

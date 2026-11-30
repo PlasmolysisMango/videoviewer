@@ -268,6 +268,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
         source: s.source,
         uncensored: s.uncensored,
         cnsub: s.cnsub,
+        ltx: s.ltx,
+        format: s.format,
       );
 
   /// 初始化失败时对播放地址做一次自检重取（仅本机 HLS 中继地址）：ExoPlayer

@@ -1030,6 +1030,19 @@ func (s *Server) handleAVSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// writeAVError 把 av 包错误映射为 HTTP 状态：未找到 → 404；
+// Cloudflare 质询（cf_clearance 缺失/过期/换 IP）→ 502；其余 → 500。
+func writeAVError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, av.ErrChallenge):
+		writeError(w, http.StatusBadGateway, "上游站点触发人机验证，请更新 CF cookie 后重试: "+err.Error())
+	case av.IsNotFound(err):
+		writeError(w, http.StatusNotFound, err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
 func (s *Server) handleAVResolve(w http.ResponseWriter, r *http.Request) {
 	// /api/av/resolve/{code} → 切分后 code 在第 5 段（前 4 段为空/api/av/resolve）
 	parts := strings.Split(r.URL.Path, "/")
@@ -1050,7 +1063,7 @@ func (s *Server) handleAVResolve(w http.ResponseWriter, r *http.Request) {
 		streams, err = s.av.Resolve(r.Context(), code, source)
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeAVError(w, err)
 		return
 	}
 
@@ -1097,7 +1110,7 @@ func (s *Server) handleAVProbe(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result, err := s.av.Probe(ctx, code, source)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeAVError(w, err)
 		return
 	}
 
@@ -1143,6 +1156,9 @@ func (s *Server) handleAVCFCookie(w http.ResponseWriter, r *http.Request) {
 		UA:     req.UA,
 	}
 	s.av.SetCFCookie(req.Host, cred)
+	if s.cfStore != nil {
+		s.cfStore.Set(req.Host, cred)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
@@ -1162,7 +1178,7 @@ func (s *Server) handleAVPlay(w http.ResponseWriter, r *http.Request) {
 
 	stream, err := s.av.Play(r.Context(), code, av.DownloadOptions{Source: source})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeAVError(w, err)
 		return
 	}
 
@@ -1194,7 +1210,7 @@ func (s *Server) handleAVDownload(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.av.Download(r.Context(), code, s.cfg.DownloadDir, opt)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeAVError(w, err)
 		return
 	}
 
@@ -1216,7 +1232,7 @@ func (s *Server) handleAVDetail(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	video, err := s.av.Detail(ctx, code, source)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		writeAVError(w, err)
 		return
 	}
 
@@ -1233,6 +1249,7 @@ var imageHostSuffixes = []string{
 	"missav.ai", "missav.ws", "missav.com", // MissAV 站点
 	"jable.tv",              // Jable 站点及图片
 	"hohoj.tv", "ggjav.com", // HohoJ 站点及视频流
+	"javgg.net", "javcode.net", // JavGG 站点及封面 CDN
 }
 
 func imageHostAllowed(host string) bool {
@@ -1243,6 +1260,36 @@ func imageHostAllowed(host string) bool {
 		}
 	}
 	return false
+}
+
+// avMediaHostSuffixes 是 AV 源（如 sextb）第三方托管 CDN 的静态白名单：
+// 这些主机提供 MP4 直链/嵌入页，Web 端经 /api/hls/segment 中继时需放行。
+// 只允许固定后缀，绝不透传任意 URL（防 SSRF / 开放代理）。
+var avMediaHostSuffixes = []string{
+	"streamtape.net", "streamtape.com", "streamtape.to", // streamtape 主域与 CDN
+	"tapecontent.net",
+	"turboplayers.xyz",
+	"dsvplay.com",
+	"hglink.to",
+	"ryderjet.com",
+	"upn.one",
+	"strp2p.com",
+	"97bf1.com", // JavGG（abjav 播放器）的 HLS CDN
+}
+
+func avMediaHostAllowed(host string) bool {
+	host = strings.ToLower(host)
+	for _, suffix := range avMediaHostSuffixes {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// staticMediaHostAllowed 判断媒体主机是否命中静态白名单（图片 + AV 托管 CDN）。
+func staticMediaHostAllowed(host string) bool {
+	return imageHostAllowed(host) || avMediaHostAllowed(host)
 }
 
 // handleImage 把远程图片经后端转发给前端。Flutter Web 用 canvas 绘制网络图片，
@@ -1364,7 +1411,7 @@ func (s *Server) hlsFetcher(w http.ResponseWriter, raw string) (hlsFetchFunc, bo
 		writeError(w, http.StatusBadRequest, "invalid media url")
 		return nil, false
 	}
-	if imageHostAllowed(pu.Hostname()) {
+	if staticMediaHostAllowed(pu.Hostname()) {
 		return s.fetchMedia, true
 	}
 	if s.aacgMediaHostAllowed(pu.Hostname()) {
@@ -1408,7 +1455,7 @@ func (s *Server) handleHlsPlaylist(w http.ResponseWriter, r *http.Request) {
 
 	// AACG 联动：其 playlist 内的分片/密钥主机随本次响应动态注册并放行。
 	// 必须在 w.Write 之前注册，否则播放器紧随其后的首个分片请求会先到而吃到 403。
-	registerInner := !imageHostAllowed(hostOf(u))
+	registerInner := !staticMediaHostAllowed(hostOf(u))
 	var innerHosts []string
 
 	lines := strings.Split(string(body), "\n")

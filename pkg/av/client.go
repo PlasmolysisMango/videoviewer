@@ -23,16 +23,21 @@ type Client struct {
 type ClientOptions struct {
 	// HTTP 传给内部 HTTPClient；零值时使用默认。
 	HTTP Options
-	// Sources 指定要注册的数据源构造列表。为空时使用默认（missav → jable → hohoj）。
+	// Sources 指定要注册的数据源构造列表。为空时使用默认（missav → jable → hohoj → javgg → sextb）。
 	// 顺序即优先级。
 	Sources []Source
-	// MissAVDomain / JableDomain / HohoJDomain 覆盖默认站点域名（仅在 Sources 为空时使用）。
+	// MissAVDomain / JableDomain / HohoJDomain / JavggBase / SextbDomain 覆盖默认站点地址
+	// （仅在 Sources 为空时使用）。
 	MissAVDomain string
 	JableDomain  string
 	HohoJDomain  string
+	JavggBase    string
+	SextbDomain  string
 }
 
-// NewClient 构造 Client。默认注册 missav、jable、hohoj 三个数据源。
+// NewClient 构造 Client。默认注册 missav、jable、hohoj、javgg、sextb 五个数据源。
+// javgg 提供 LTX 无码片源，置于 sextb 之前：sextb 受 Cloudflare 托管质询保护，
+// 放在末位避免拖慢既有探测。
 func NewClient(opt ClientOptions) (*Client, error) {
 	hc, err := NewHTTPClient(opt.HTTP)
 	if err != nil {
@@ -46,6 +51,8 @@ func NewClient(opt ClientOptions) (*Client, error) {
 			NewMissAVSource(hc, opt.MissAVDomain),
 			NewJableSource(hc, opt.JableDomain),
 			NewHohoJSource(hc, opt.HohoJDomain),
+			NewJavggSource(hc, opt.JavggBase),
+			NewSextbSource(hc, opt.SextbDomain),
 		}
 	}
 	for _, s := range sources {
@@ -298,9 +305,33 @@ func (c *Client) Download(ctx context.Context, code string, dstDir string, opt D
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return nil, err
 	}
-	tsPath := filepath.Join(dstDir, code+".ts")
 
 	start := time.Now()
+	// 直链 MP4（如 sextb 的托管源）：流式落盘 + Range 续传，无需分片与转封装。
+	if stream.Format == "mp4" || !isHLSURL(stream.URL) {
+		mp4Path := filepath.Join(dstDir, code+".mp4")
+		size, ctype, derr := downloadDirect(ctx, c.http, stream, mp4Path, opt)
+		if derr == nil && !isPlaylistContentType(ctype) {
+			return &DownloadResult{
+				Code:      code,
+				Source:    stream.Source,
+				StreamURL: stream.URL,
+				FilePath:  mp4Path,
+				Segments:  1,
+				Size:      size,
+				Duration:  time.Since(start),
+				Remuxed:   true,
+			}, nil
+		}
+		if derr != nil {
+			return nil, derr
+		}
+		// 上游实际返回 m3u8（伪装成 mp4 的播放列表）：回退 HLS 分支继续下载。
+		_ = os.Remove(mp4Path)
+	}
+
+	tsPath := filepath.Join(dstDir, code+".ts")
+
 	segs, size, err := DownloadStream(ctx, c.http, stream, tsPath, opt)
 	if err != nil {
 		return nil, err

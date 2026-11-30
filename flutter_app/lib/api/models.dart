@@ -211,6 +211,8 @@ class VideoStream {
   final String? source;
   final bool? uncensored; // 来自无码变体页
   final bool? cnsub; // 来自中文字幕变体页
+  final bool? ltx; // 来自 LTX 无码变体（sextb 独有）
+  final String? format; // hls / mp4；mp4 为第三方托管直链
 
   VideoStream({
     required this.url,
@@ -221,6 +223,8 @@ class VideoStream {
     this.source,
     this.uncensored,
     this.cnsub,
+    this.ltx,
+    this.format,
   });
 
   factory VideoStream.fromJson(Map<String, dynamic> json) {
@@ -233,6 +237,8 @@ class VideoStream {
       source: json['source'] as String?,
       uncensored: json['uncensored'] as bool?,
       cnsub: json['cnsub'] as bool?,
+      ltx: json['ltx'] as bool?,
+      format: json['format'] as String?,
     );
   }
 
@@ -247,10 +253,11 @@ class VideoStream {
     return '默认';
   }
 
-  /// 片源优先级：无码 > 中字 > 普通。
-  int get _variantRank => uncensored == true ? 0 : (cnsub == true ? 1 : 2);
+  /// 片源优先级：LTX 无码 > 无码 > 中字 > 普通。
+  int get _variantRank =>
+      ltx == true ? 0 : (uncensored == true ? 1 : (cnsub == true ? 2 : 3));
 
-  /// 排序：无码优先、次选中字，同变体内按清晰度降序。
+  /// 排序：LTX 优先、次选无码、再次中字，同变体内按清晰度降序。
   /// 排序后首项即为默认选中的片源。
   static List<VideoStream> sortStreams(List<VideoStream> input) {
     final list = List<VideoStream>.from(input);

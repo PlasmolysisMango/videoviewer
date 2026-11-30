@@ -6,7 +6,7 @@
   gomobile AAR 内嵌进应用进程并以前台服务保活
 - **Flutter 前端**（`flutter_app`）：Material 3 界面，移动端与桌面端共用一套代码
 - **两个可复用 Go 库**：[`pkg/javdb`](#5-pkgjavdb--javdb-的-go-客户端库)（双后端客户端，可直接引用）、
-  [`pkg/av`](#52-pkgav--视频播放与下载)（MissAV / Jable / HohoJ 播放与下载）
+  [`pkg/av`](#52-pkgav--视频播放与下载)（MissAV / Jable / HohoJ / JavGG / sextb 播放与下载）
 - **零业务依赖**：javdb 库只用标准库 + `goquery`；全部离线可测（`-race` 通过，不打真实网络）
 
 ---
@@ -226,6 +226,20 @@ case errors.Is(err, javdb.ErrNotFound),
 - **Jable**：需有效 `cf_clearance`（`POST /api/av/cf-cookie` 注入后自动携带）
 - **HohoJ**：`resolve` 直接给出 m3u8 / mp4 直链；番号索引为未补零形式，查找按
   「原样优先、补零兜底」两段搜索并做前导零等价匹配
+- **javgg**：LTX 无码片源的补充来源。站点不受 Cloudflare 质询，普通版与 LTX 版是两篇
+  独立文章（slug 后缀 `-reduce-mosaic-ltx`），搜索/探测据此归纳 `ltx` 与 `normal` 变体。
+  播放走文章内嵌的 **abjav.xyz** 播放器：`POST /api/stream` 换取带 token 的 **HLS**
+  主播放列表（token 绑定出口 IP），返回多清晰度流；前端在首个源无 LTX 时会定向补探
+  javgg 并优先展示「LTX 无码」。后端默认 `JAVGG_BASE` 可覆盖域名
+- **sextb**：搜索走站内 ajax；播放入口是 XOR 加密的 iframe，解码后从第三方托管
+  （streamtape / turboplayers）解析出 **MP4 直链**（`format:"mp4"`，需 embed 页 Referer），
+  下载走 Range 续传直存，Web 端经 `/api/hls/segment` 中继播放。该站独有的
+  **LTX Decensored** 发布（`[LTX] [Reducing Mosaic]`，slug 后缀 `-rm`）作为独立变体
+  `ltx`（「LTX 无码」）展示，排序优先于无码。站点在 Cloudflare 之后：质询映射为
+  `ErrChallenge`（HTTP 502），需 `POST /api/av/cf-cookie` 注入 `cf_clearance`
+  （与出口 IP、UA 绑定，换代理即失效；后端默认 `SEXTB_BASE` 可覆盖域名）
+- **媒体中继白名单**：`/api/hls/segment` 只放行固定的托管主机后缀（streamtape /
+  turboplayers / 97bf1.com 等），不接受任意 URL，防止被当作开放代理（SSRF）
 - **级联**：`play` / `resolve` / `probe` 逐源尝试，某源失败自动切换下一个；
   指定 `?source=` 时只试该源；全部不可用返回明确错误（前端显示「无播放源」）
 

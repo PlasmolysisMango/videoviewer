@@ -6,8 +6,29 @@
 //
 // 核心抽象：
 //
-//	Source —— 单个数据源（missav / jable / hohoj ...），实现 Search/Latest/Detail/Resolve。
+//	Source —— 单个数据源（missav / jable / hohoj / javgg / sextb ...），实现 Search/Latest/Detail/Resolve。
 //	Client —— 聚合多个 Source，按优先级调度，对外提供 Search/Latest/Detail/Play/Download。
+//
+// javgg 片源（javgg.go）：
+//
+//   - 站点不受 Cloudflare 质询；同一番号的普通版与 LTX 无码版是两篇独立文章
+//     （slug 后缀 -reduce-mosaic-ltx），Probe 据此归纳 kind="ltx" / "normal" 变体。
+//   - 文章页嵌入 abjav.xyz 播放器：POST /api/stream（带 embed 页 Referer）换取带 token
+//     的 HLS 主播放列表，返回多清晰度流（Stream.Format="hls"）；token 绑定请求出口 IP。
+//   - LTX 文章的流标记 LTX/Uncensored=true；媒体 CDN（*.97bf1.com）已加入
+//     goserver/avMediaHostSuffixes，Web 端可经 /api/hls 中继播放。
+//
+// sextb 片源（sextb.go）：
+//
+//   - 搜索走站内 POST /ajax/search；播放地址经 /ajax/player 返回 XOR 加密的 iframe，
+//     再解析第三方托管（streamtape / turboplayers）得到 MP4 直链（Stream.Format="mp4"），
+//     下载与 Web 播放均按 MP4 直链处理，需带 embed 页 Referer。
+//   - 该站独有的 LTX Decensored 发布（[LTX] [Reducing Mosaic]，slug 后缀 -rm）
+//     作为独立变体 kind="ltx"（标签 "LTX 无码"），参与排序时优先于 uncensored。
+//   - 站点同样在 Cloudflare 之后：403/503 质询会被映射为 ErrChallenge（HTTP 502），
+//     需通过 /api/av/cf-cookie 注入 cf_clearance 后重试；出口 IP 或 UA 变化即失效。
+//   - Web 端 MP4 中继只放行固定的托管主机后缀白名单（见 goserver/avMediaHostSuffixes），
+//     防止 /api/hls/segment 被当作任意 URL 代理（SSRF）。
 //
 // 典型用法：
 //
