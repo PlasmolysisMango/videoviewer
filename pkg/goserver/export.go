@@ -46,6 +46,9 @@ func StartServer(addr, apiBase, token, cookie, downloadDir string) string {
 	cfg.Token = token
 	cfg.Cookie = cookie
 	cfg.DownloadDir = downloadDir
+	if dir := configuredToolsDir(); dir != "" {
+		cfg.ToolsDir = dir
+	}
 
 	srv, err := New(cfg)
 	if err != nil {

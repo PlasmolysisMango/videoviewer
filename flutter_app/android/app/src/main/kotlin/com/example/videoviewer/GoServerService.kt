@@ -90,6 +90,7 @@ class GoServerService : Service() {
                 token = token,
                 cookie = cookie,
                 downloadDir = downloadDir,
+                nativeLibDir = applicationInfo.nativeLibraryDir,
             )
             Log.i(TAG, "GoServerService: server start requested on $addr (error=$error)")
         }.start()

@@ -13,9 +13,11 @@ import '../services/history.dart';
 import '../services/logger.dart';
 import '../services/player_engine.dart';
 import '../services/subtitle_service.dart';
+import '../services/subtitle_sync_service.dart';
 import '../widgets/player_control_bar.dart';
 import '../widgets/player_gestures.dart';
 import '../widgets/subtitle_panel.dart';
+import '../widgets/sync_suggestion_dialog.dart';
 
 /// 播放默认设置（app 启动时预读，播放页同步读取）：
 /// 默认清晰度上限（px），0 = 不限（保持排序默认）。
@@ -84,6 +86,15 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
 
   // 字幕：详情页/播放器都会触发加载（服务内去重），就绪后 overlay 渲染。
   LoadedSubtitle? _subtitle;
+
+  // 自动校准：播放稳定后延迟提交一次，高置信度结果只弹确认框。
+  Timer? _syncDebounce;
+  final Set<String> _syncRequested = {};
+  SubsyncResult? _syncSuggestion;
+  String? _syncContextKey;
+  bool _syncBusy = false;
+  String? _syncIssue;
+  VoidCallback? _closeSyncDialog;
 
   // 字幕渲染状态走 ValueNotifier 隔离：cue 与字号/颜色打包成 record
   // （结构相等性，值不变不通知），tick/设置变化只刷新 overlay 子树，
@@ -155,7 +166,9 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
       if (s.uncensored == true) 'uc',
       if (s.cnsub == true) 'cn',
     ].join('+');
-    return '${s.source ?? '?'}|$flags';
+    // 与后端 syncPlaybackSource 一致：空来源统一为 '?'。
+    final source = (s.source == null || s.source!.isEmpty) ? '?' : s.source!;
+    return '$source|$flags';
   }
 
   void _bindTimeline(LoadedSubtitle? ls) {
@@ -164,6 +177,125 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
       playbackSource: _timingPlaybackKey(_streams[_current]),
       subtitle: ls,
     );
+    final key = SubtitleService.instance.currentTimingKey ?? '';
+    final changed = key != _syncContextKey;
+    _syncContextKey = key;
+    _syncDebounce?.cancel();
+    if (changed) {
+      _syncSuggestion = null;
+      _syncIssue = null;
+      _syncBusy = false;
+      final close = _closeSyncDialog;
+      if (close != null) {
+        _closeSyncDialog = null;
+        WidgetsBinding.instance.addPostFrameCallback((_) => close());
+      }
+    }
+    _scheduleSync();
+  }
+
+  /// 播放稳定后延迟 4 秒触发一次自动校准；按当前 key 去重，
+  /// 手动改过时间轴/已应用/已忽略的上下文不再自动提交。
+  void _scheduleSync() {
+    _syncDebounce?.cancel();
+    final svc = SubtitleService.instance;
+    final key = svc.currentTimingKey ?? '';
+    if (key.isEmpty || _subtitle == null) return;
+    final syncSvc = SubtitleSyncService.instance;
+    if (!syncSvc.autoSync) return;
+    // 已知后端工具缺失时不再自动提交；未知（配置尚未拉取）仍让后端判定。
+    if (syncSvc.backendAvailable && !syncSvc.ready) return;
+    if (svc.timingSource != TimingSource.none) return;
+    if (svc.isSyncIgnored(key) || _syncRequested.contains(key)) return;
+    _syncDebounce = Timer(const Duration(seconds: 4), () => _runSync(key));
+  }
+
+  Future<void> _runSync(String key, {bool force = false}) async {
+    final svc = SubtitleService.instance;
+    final ls = _subtitle;
+    if (ls == null || key != svc.currentTimingKey) return;
+    if (!force && _syncRequested.contains(key)) return;
+    _syncRequested.add(key);
+    if (mounted) {
+      setState(() {
+        _syncBusy = true;
+        _syncIssue = null;
+      });
+    }
+    final outcome = await SubtitleSyncService.instance.submit(
+      code: widget.movieNumber,
+      playbackSource: _timingPlaybackKey(_streams[_current]),
+      subtitle: ls,
+      keepPolling: () => mounted && svc.currentTimingKey == key,
+    );
+    if (!mounted || svc.currentTimingKey != key) return;
+    final result = outcome.result;
+    setState(() {
+      _syncBusy = false;
+      if (outcome.error != null) {
+        _syncIssue = outcome.error;
+      } else if (result != null) {
+        _syncIssue = null;
+        _syncSuggestion = result;
+      }
+    });
+    if (result == null || !result.actionable) return;
+    if (!force && svc.timingSource != TimingSource.none) return;
+    await _confirmSyncSuggestion(key, result);
+  }
+
+  Future<void> _confirmSyncSuggestion(String key, SubsyncResult result) async {
+    if (_closeSyncDialog != null) return;
+    final svc = SubtitleService.instance;
+    final apply = await showSyncSuggestionDialog(
+      context,
+      result,
+      registerClose: (close) => _closeSyncDialog = close,
+    );
+    _closeSyncDialog = null;
+    if (!mounted || svc.currentTimingKey != key) return;
+    if (apply == true) {
+      svc.applyServerTiming(
+        key: key,
+        offsetMs: result.offsetMs,
+        rate: result.rate,
+        force: true,
+      );
+      _syncSuggestion = null;
+      _updateSubtitleRender(_controller?.position ?? _position);
+    } else {
+      svc.markSyncIgnored(key);
+    }
+    setState(() {});
+  }
+
+  /// 侧栏「自动校准」：先清除忽略标记，再强制重新检测。
+  void _autoCalibrate() {
+    final svc = SubtitleService.instance;
+    final key = svc.currentTimingKey ?? '';
+    if (key.isEmpty || _subtitle == null) return;
+    svc.unmarkSyncIgnored(key);
+    setState(() {
+      _syncSuggestion = null;
+      _syncIssue = null;
+    });
+    _runSync(key, force: true);
+  }
+
+  void _applySyncSuggestion() {
+    final svc = SubtitleService.instance;
+    final key = svc.currentTimingKey ?? '';
+    final result = _syncSuggestion;
+    if (key.isEmpty || result == null) return;
+    svc.applyServerTiming(
+      key: key,
+      offsetMs: result.offsetMs,
+      rate: result.rate,
+      force: true,
+    );
+    _syncSuggestion = null;
+    _updateSubtitleRender(_controller?.position ?? _position);
+    setState(() {});
   }
 
   /// 按当前进度重算字幕渲染状态并写入 notifier；record 的结构相等性
@@ -236,6 +368,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
         _seekPending = null;
       }
       await c.play();
+      _scheduleSync();
     } catch (e) {
       AppLogger.error('Failed to initialize video', e);
       await old?.dispose();
@@ -332,6 +465,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   @override
   void dispose() {
     _nudgeDebounce?.cancel();
+    _syncDebounce?.cancel();
     // 观影历史：记录本次播放进度（秒），超过阈值标记为"看过"。
     if (widget.movieId.isNotEmpty) {
       HistoryService.recordProgress(
@@ -456,6 +590,12 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
             ? '未加载'
             : '${_subtitle!.langLabel} · ${_subtitle!.source}',
         currentPosition: () => _controller?.position ?? _position,
+        syncBusy: _syncBusy,
+        syncIssue: _syncIssue,
+        syncSuggestion: _syncSuggestion,
+        onAutoCalibrate: _subtitle == null ? null : _autoCalibrate,
+        onApplySuggestion:
+            _syncSuggestion == null ? null : _applySyncSuggestion,
         onClose: () => setState(() => _subtitlePanelOpen = false),
       ),
     );

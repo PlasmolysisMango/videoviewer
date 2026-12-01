@@ -18,5 +18,7 @@ void main() {
     );
     await tester.pump();
     expect(find.byType(MaterialApp), findsOneWidget);
+    // 首页推荐分批请求之间有 300ms 间隔定时器，结束前推进 fake 时间排空。
+    await tester.pump(const Duration(seconds: 5));
   });
 }

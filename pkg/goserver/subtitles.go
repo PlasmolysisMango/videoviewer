@@ -3,6 +3,7 @@ package goserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -52,46 +53,45 @@ func (s *Server) handleSubtitlesSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, rep)
 }
 
-// handleSubtitlesAuto picks the best-language subtitle for a code and returns
-// the SRT payload. Response headers carry the picked source/lang/filename so
-// the frontend can display what it got.
-// GET /api/subtitles/auto?code=SSIS-414
-func (s *Server) handleSubtitlesAuto(w http.ResponseWriter, r *http.Request) {
-	code := strings.TrimSpace(r.URL.Query().Get("code"))
-	if code == "" {
-		writeError(w, http.StatusBadRequest, "code is required")
-		return
-	}
+var errNoAutoSubtitle = errors.New("no subtitles found")
 
-	// Disk cache: the auto pick is deterministic for a code, so a cached file
-	// short-circuits both the search and the download.
+// cachedAutoSubtitle returns the disk-cached auto pick, if any.
+func (s *Server) cachedAutoSubtitle(code string) ([]byte, subMeta, bool) {
 	autoName := fmt.Sprintf("%s.auto.srt", sanitizeFile(code))
-	if path, err := subtitleCachePath(autoName); err == nil {
-		if info, serr := os.Stat(path); serr == nil && info.Size() > 0 {
-			if data, rerr := os.ReadFile(path); rerr == nil {
-				hdr := subtitleHeaders("auto", "", autoName)
-				if m, ok := readSubMeta(autoName); ok {
-					hdr = subtitleHeaders(m.Source, m.Lang, m.Name)
-					data = simplifySubtitle(m.Lang, data)
-				}
-				writeSRT(w, data, hdr)
-				return
-			}
-		}
+	path, err := subtitleCachePath(autoName)
+	if err != nil {
+		return nil, subMeta{}, false
 	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
+		return nil, subMeta{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, subMeta{}, false
+	}
+	meta := subMeta{Source: "auto", Name: autoName}
+	if m, ok := readSubMeta(autoName); ok {
+		meta = m
+		data = simplifySubtitle(m.Lang, data)
+	}
+	return data, meta, true
+}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
-	defer cancel()
+// autoSubtitle fetches and caches the deterministic best-language subtitle for
+// a code. The HTTP handler and the TOP250 prewarm scheduler share it.
+func (s *Server) autoSubtitle(ctx context.Context, code string) ([]byte, subMeta, error) {
+	if data, meta, ok := s.cachedAutoSubtitle(code); ok {
+		return data, meta, nil
+	}
 	c := s.subtitlesClient()
 	rep, err := c.Search(ctx, code)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
-		return
+		return nil, subMeta{}, err
 	}
 	items := rep.Items
 	if len(items) == 0 {
-		writeError(w, http.StatusNotFound, "no subtitles found for "+code)
-		return
+		return nil, subMeta{}, fmt.Errorf("%w for %s", errNoAutoSubtitle, code)
 	}
 	// Rank candidates by language (zh first) and try downloading each in
 	// order, capped at a few attempts: the top entry's detail page or file
@@ -115,13 +115,39 @@ func (s *Server) handleSubtitlesAuto(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(downloaded.Body) == 0 {
-		writeError(w, http.StatusBadGateway, "all subtitle downloads failed for "+code)
-		return
+		return nil, subMeta{}, fmt.Errorf("all subtitle downloads failed for %s", code)
 	}
 	downloaded.Body = simplifySubtitle(downloaded.Lang, downloaded.Body)
+	autoName := fmt.Sprintf("%s.auto.srt", sanitizeFile(code))
+	meta := subMeta{Source: pick.Source, Lang: downloaded.Lang, Name: downloaded.Name}
 	cacheSubtitle(autoName, downloaded.Body)
-	cacheSubMeta(autoName, subMeta{Source: pick.Source, Lang: downloaded.Lang, Name: downloaded.Name})
-	writeSRT(w, downloaded.Body, subtitleHeaders(pick.Source, downloaded.Lang, downloaded.Name))
+	cacheSubMeta(autoName, meta)
+	return downloaded.Body, meta, nil
+}
+
+// handleSubtitlesAuto picks the best-language subtitle for a code and returns
+// the SRT payload. Response headers carry the picked source/lang/filename so
+// the frontend can display what it got.
+// GET /api/subtitles/auto?code=SSIS-414
+func (s *Server) handleSubtitlesAuto(w http.ResponseWriter, r *http.Request) {
+	code := strings.TrimSpace(r.URL.Query().Get("code"))
+	if code == "" {
+		writeError(w, http.StatusBadRequest, "code is required")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	data, meta, err := s.autoSubtitle(ctx, code)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, errNoAutoSubtitle) {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeSRT(w, data, subtitleHeaders(meta.Source, meta.Lang, meta.Name))
 }
 
 // handleSubtitlesDownload fetches one specific subtitle.

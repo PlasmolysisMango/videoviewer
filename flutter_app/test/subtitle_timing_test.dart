@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:javdb_app/services/subtitle_service.dart';
+import 'package:javdb_app/services/subtitle_sync_service.dart';
 import 'package:javdb_app/widgets/subtitle_panel.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 LoadedSubtitle _sub(List<SubCue> cues,
     {String name = 'a', String source = 'subtitlecat'}) {
@@ -138,6 +142,150 @@ void main() {
         isEmpty,
       );
     });
+
+    test('matches the Go backend fixture byte-for-byte', () {
+      final key = SubtitleService.timingKey(
+        code: 'ABC-1',
+        playbackSource: 'missav|',
+        subtitle: const LoadedSubtitle(
+          code: 'ABC-1',
+          source: '',
+          lang: 'zh',
+          name: 'sub.srt',
+          cues: [
+            SubCue(Duration(milliseconds: 1000), Duration(milliseconds: 2000),
+                'x'),
+          ],
+        ),
+      );
+      expect(key, 'ABC-1|missav||/sub.srt/1/1000/2000');
+    });
+  });
+
+  group('timing source and persistence', () {
+    final svc = SubtitleService.instance;
+    final sub = _sub(cues);
+    final key = SubtitleService.timingKey(
+      code: 'ABC-123',
+      playbackSource: 'missav',
+      subtitle: sub,
+    );
+
+    setUp(() {
+      TestWidgetsFlutterBinding.ensureInitialized();
+    });
+
+    tearDown(() {
+      // 恢复可能存在的条目再重置，确保单例跨测试不残留。
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      svc.resetTiming();
+      svc.bindTimelineContext(
+        code: 'ABC-123',
+        playbackSource: 'missav',
+        subtitle: null,
+      );
+      svc.unmarkSyncIgnored(key);
+    });
+
+    test('v1 entries migrate to manual source', () async {
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: null);
+      SharedPreferences.setMockInitialValues({
+        'subs.timing.v1': jsonEncode({
+          key: {'offset': 7300, 'rate': 1.0},
+        }),
+      });
+      await svc.loadSettings();
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      expect(svc.offsetMs, 7300);
+      expect(svc.timingSource, TimingSource.manual);
+    });
+
+    test('v2 entry restores server source and values', () async {
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: null);
+      SharedPreferences.setMockInitialValues({
+        'subs.timing.v2': jsonEncode({
+          key: {'offset': -7000, 'rate': 1.0427, 'source': 'server'},
+        }),
+      });
+      await svc.loadSettings();
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      expect(svc.offsetMs, -7000);
+      expect(svc.rate, closeTo(1.0427, 1e-9));
+      expect(svc.timingSource, TimingSource.server);
+    });
+
+    test('server timing applies but never overrides manual', () {
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      expect(
+        svc.applyServerTiming(key: key, offsetMs: -7214, rate: 1.0),
+        isTrue,
+      );
+      expect(svc.offsetMs, -7214);
+      expect(svc.timingSource, TimingSource.server);
+
+      svc.setOffsetMs(1000);
+      expect(svc.timingSource, TimingSource.manual);
+      expect(
+        svc.applyServerTiming(key: key, offsetMs: -5000, rate: 1.0),
+        isFalse,
+      );
+      expect(svc.offsetMs, 1000);
+      // 用户主动「应用建议」可覆盖手动调整。
+      expect(
+        svc.applyServerTiming(
+            key: key, offsetMs: -5000, rate: 1.0, force: true),
+        isTrue,
+      );
+      expect(svc.offsetMs, -5000);
+    });
+
+    test('ignored key blocks automatic apply and can be forced', () async {
+      SharedPreferences.setMockInitialValues({
+        'subs.sync.ignored.v1': jsonEncode([key]),
+      });
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: null);
+      await svc.loadSettings();
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      expect(svc.isSyncIgnored(key), isTrue);
+      expect(
+        svc.applyServerTiming(key: key, offsetMs: -5000, rate: 1.0),
+        isFalse,
+      );
+      expect(
+        svc.applyServerTiming(
+            key: key, offsetMs: -5000, rate: 1.0, force: true),
+        isTrue,
+      );
+      expect(svc.isSyncIgnored(key), isFalse);
+    });
+
+    test('apply rejects stale keys', () {
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      expect(
+        svc.applyServerTiming(
+            key: 'other|source|/x.srt/1/0/1', offsetMs: 1, rate: 1),
+        isFalse,
+      );
+      expect(svc.offsetMs, 0);
+    });
+
+    test('reset clears values and source', () {
+      svc.bindTimelineContext(
+          code: 'ABC-123', playbackSource: 'missav', subtitle: sub);
+      svc.applyServerTiming(key: key, offsetMs: -3000, rate: 1.0, force: true);
+      svc.resetTiming();
+      expect(svc.timing.isNeutral, isTrue);
+      expect(svc.timingSource, TimingSource.none);
+    });
   });
 
   group('SubtitleSidePanel', () {
@@ -240,6 +388,56 @@ void main() {
         ),
       );
       expect(anchor.onPressed, isNull);
+    });
+
+    testWidgets('shows high-confidence suggestion and applies it on tap',
+        (tester) async {
+      var applied = false;
+      await pumpPanel(
+        tester,
+        SubtitleSidePanel(
+          movieNumber: 'ABC-123',
+          currentSubtitleLabel: '中文 · subtitlecat',
+          currentPosition: () => Duration.zero,
+          onClose: () {},
+          syncSuggestion: const SubsyncResult(
+            offsetMs: -7200,
+            rate: 1,
+            confidence: 'high',
+            fitRmsMs: 42,
+            asrVerified: true,
+          ),
+          onApplySuggestion: () => applied = true,
+        ),
+      );
+
+      expect(find.textContaining('建议 -7.2s'), findsOneWidget);
+      expect(find.textContaining('高置信度'), findsOneWidget);
+      expect(find.textContaining('ASR 印证'), findsOneWidget);
+
+      await tester.tap(find.text('应用建议'));
+      await tester.pump();
+      expect(applied, isTrue);
+    });
+
+    testWidgets('shows unavailable reason and ignored state', (tester) async {
+      await pumpPanel(
+        tester,
+        SubtitleSidePanel(
+          movieNumber: 'ABC-123',
+          currentSubtitleLabel: '中文 · subtitlecat',
+          currentPosition: () => Duration.zero,
+          onClose: () {},
+          syncIssue: 'alass/ffmpeg/ffprobe 不可用',
+        ),
+      );
+      expect(find.textContaining('自动校准不可用'), findsOneWidget);
+
+      final key = svc.currentTimingKey!;
+      svc.markSyncIgnored(key);
+      await pumpPanel(tester, panel(() => Duration.zero));
+      expect(find.text('已忽略自动校准建议'), findsOneWidget);
+      svc.unmarkSyncIgnored(key);
     });
   });
 }

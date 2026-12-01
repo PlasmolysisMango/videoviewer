@@ -51,6 +51,8 @@
 - **AV 播放**：MissAV / Jable / HohoJ 三源级联；变体（无码 / 中字 / 普通）探测与优先级；
   全部源不可用时明确提示「无播放源」；Jable 的 Cloudflare 凭据可注入
 - **下载**：按 `-dl-dir` 落盘
+- **字幕自动校准**：本地 alass + FFmpeg 按音频对齐字幕（偏移 / 帧率），高置信度结果弹窗确认，
+  永不覆盖手动调整；支持 TOP250 后台预热（默认关闭）与可选外置 whisper.cpp ASR 参考
 - **加载优化**：首页推荐池与影片详情 SWR 缓存、图片磁盘缓存、画廊翻页预加载、
   TOP250 切面失败冷却
 
@@ -79,8 +81,14 @@ flutter run -d windows   # 或 -d <android-device>
 
 推送 / 手动触发 `Build Release` workflow 自动产出并发布：
 
-- **Windows**：应用 + `javdbserver.exe` 打包成一个 zip（artifact `videoviewer-windows`）
-- **Android**：arm64-v8a APK（gomobile AAR 内嵌，签名后随 Release 发布）
+- **Windows**：应用 + `javdbserver.exe` + 原生工具打包成一个 zip（artifact `videoviewer-windows`）
+- **Android**：armeabi-v7a + arm64-v8a APK（gomobile AAR 同时内嵌两套 ABI，签名后随 Release 发布）
+
+原生字幕工具由 `tools/native/` 在 CI 中构建：Windows 发布包把 `alass.exe`、`ffmpeg.exe`、
+`ffprobe.exe` 放在 `javdbserver.exe` 同目录；Android 把三个 arm64 可执行文件打包为
+`jniLibs/arm64-v8a/libalass.so`、`libffmpeg.so`、`libffprobe.so`（安装器解压到
+`nativeLibraryDir` 后由内嵌 Go 服务执行）。32 位（armeabi-v7a）设备可安装与播放，但字幕
+自动校准不可用（工具仅提供 arm64 版）。本地复现见 [`tools/native/README.md`](tools/native/README.md)。
 
 ### 3.4 登录与凭据
 
@@ -107,6 +115,9 @@ flutter run -d windows   # 或 -d <android-device>
 | `-dl-dir` | `$JAVDB_DL_DIR` | 下载目录（不设则禁用下载） |
 | `-proxy` | `$HTTP_PROXY` | HTTP / SOCKS5 代理 |
 | `-parent` | `0` | 父进程 PID，父进程退出后自杀（Windows 启动器使用） |
+| `-tools-dir` | 可执行文件目录（含其下 `tools/`） | alass/ffmpeg/ffprobe 所在目录 |
+| `-alass`、`-ffmpeg`、`-ffprobe` | 自动发现 | 显式指定工具路径（也支持 `ALASS_BIN` 等环境变量） |
+| `-whisper`、`-whisper-model` | 空 | 可选外置 whisper.cpp 与模型（实验性 ASR，默认关闭） |
 
 HTTP API 一览（全部 JSON）：
 
@@ -127,7 +138,9 @@ HTTP API 一览（全部 JSON）：
 | | `POST /api/av/download/:code`、`POST /api/av/cf-cookie` | 下载 / 注入 Cloudflare 凭据 |
 | AACG | `GET /api/aacg/home`、`/api/aacg/categories`、`/api/aacg/feed`、`/api/aacg/search`、`/api/aacg/article` | 专栏流：推荐 / 分类 / 搜索 / 文章详情（镜像自动发现，30 分钟缓存） |
 | | `GET /api/aacg/image` | 封面/缩略图代理（站点 AES 混淆密文，服务端解密后转发） |
-| 媒体 | `GET /api/img`、`GET /api/hls/playlist`、`GET /api/hls/segment` | 图片与 HLS 代理（Web 播放用） |
+| 字幕同步 | `GET\|POST /api/subtitles/sync/config`、`POST /api/subtitles/sync`、`GET /api/subtitles/sync/jobs/:id` | 校准配置 / 提交任务 / 轮询结果 |
+| | `POST /api/subtitles/prewarm/run` | 立即启动 TOP250 预热（运行中幂等） |
+| 媒体 | `GET /api/img`、`GET /api/hls/playlist`、`GET /api/hls/segment`、`GET /api/hls/segment/:name` | 图片与 HLS 代理（Web 播放 / 字幕音频抽取用） |
 
 ---
 
@@ -255,6 +268,36 @@ javdbcli login      -user a@b   [-pass-file -] [-verify]
 - flag 可写在位置参数前后任意位置；`-v` 打印故障转移与重试决策，`-json` 输出结构体
 - 凭据 flag 均有环境变量默认值：`-cookie`←`JAVDB_COOKIE`，`-token`←`JAVDB_TOKEN`，`-proxy`←`JAVDB_PROXY`
 - 退出码分级：`0` 成功，`3` 未命中/空结果，`4` 需要登录，`1` 其他
+
+### 5.4 字幕自动校准（alass + FFmpeg，本地执行）
+
+播放页在字幕加载后延迟 4 秒提交一次校准任务。后端按「番号 + 播放源 + 字幕指纹」计算
+timing key，自行解析播放源并只从本机 HLS 中继读取媒体，客户端不传 URL/Referer。
+FFmpeg 抽取前 300 秒音频（低码率流，字幕过少时按需扩展到 600 秒），alass 以字幕文本对齐，
+Go 侧用对齐结果拟合 `displayTime = sourceTime * rate + offsetMs` 并计算置信度：
+
+- 高置信度且确有修正：播放页弹窗显示偏移 / 倍率，用户选择「应用」或「忽略」；**不会自动应用**。
+- 中 / 低置信度：只在字幕侧栏展示，可手动「应用建议」。
+- 用户手动调过时间轴后，服务端结果永不覆盖；忽略记录持久化，重进不再打扰。
+- 结果与抽取音频落盘缓存，上限默认 512 MB 可调；TOP250 预热默认关闭，开启后每 6 小时扫描，
+  未登录时标记 `auth_required` 且不重试。
+- 实验性 ASR 仅调用外置 whisper.cpp（`-whisper` / `-whisper-model`），默认关闭；Android 不打包。
+
+工具放置与构建：
+
+```bash
+# Android arm64（需要 NDK r26+、Rust 与 cargo-ndk）
+tools/native/build_android.sh
+
+# Windows（下载并校验 alass / FFmpeg LGPL 构建）
+pwsh tools/native/build_windows.ps1
+```
+
+Windows 将产物与 `javdbserver.exe` 放在同一目录即可；也可用 `-tools-dir`、`-alass` 等参数
+或 `ALASS_BIN` / `FFMPEG_BIN` / `FFPROBE_BIN` 指定。FFmpeg 使用 `--disable-gpl
+--disable-nonfree` 的 LGPL 构建，alass 为 GPL-3.0 独立可执行文件；许可证与源码地址见
+[`third_party/notices/NOTICE.md`](third_party/notices/NOTICE.md)，设置页「第三方组件与许可证」
+可查看摘要。
 
 ---
 

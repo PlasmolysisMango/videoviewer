@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1387,6 +1388,10 @@ func proxyHlsURL(r *http.Request, mediaURL, referer string) string {
 	}
 	if strings.HasSuffix(strings.ToLower(mediaPath), ".m3u8") {
 		endpoint = "playlist"
+	} else if name := path.Base(mediaPath); name != "" && name != "." && name != "/" {
+		// Keep the suffix: ffmpeg probes media by extension, and Android HLS
+		// segment URIs are commonly extensionless only on the outer URL.
+		endpoint = "segment/" + url.PathEscape(name)
 	}
 	q := url.Values{}
 	q.Set("u", mediaURL)
@@ -1449,6 +1454,9 @@ func (s *Server) hlsFetcher(w http.ResponseWriter, raw string) (hlsFetchFunc, bo
 // handleHlsPlaylist 转发并改写 HLS 播放列表：把其中的分片/子列表/密钥 URI
 // 重写为本代理的 URL，浏览器（hls.js）即可同源加载被 Referer 防盗链保护的流。
 func (s *Server) handleHlsPlaylist(w http.ResponseWriter, r *http.Request) {
+	if s.internalRelayRequest(r) {
+		s.clearRelayWriteDeadline(w)
+	}
 	u := r.URL.Query().Get("u")
 	referer := r.URL.Query().Get("ref")
 	fetch, ok := s.hlsFetcher(w, u)
@@ -1514,6 +1522,9 @@ func (s *Server) handleHlsPlaylist(w http.ResponseWriter, r *http.Request) {
 // handleHlsSegment 流式转发媒体分片（.ts / init 段 / 子资源），带上游 Referer。
 // 客户端 Range 头原样转发，206/Content-Range 原样回传（BYTERANGE 分片依赖）。
 func (s *Server) handleHlsSegment(w http.ResponseWriter, r *http.Request) {
+	if s.internalRelayRequest(r) {
+		s.clearRelayWriteDeadline(w)
+	}
 	u := r.URL.Query().Get("u")
 	referer := r.URL.Query().Get("ref")
 	fetch, ok := s.hlsFetcher(w, u)

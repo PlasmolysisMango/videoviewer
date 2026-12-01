@@ -22,6 +22,7 @@ import (
 	"videoviewer/pkg/av/browser"
 	"videoviewer/pkg/javdb"
 	"videoviewer/pkg/subs"
+	"videoviewer/pkg/subsync"
 )
 
 // Config holds the server configuration.
@@ -38,6 +39,15 @@ type Config struct {
 	DownloadDir string
 	// Proxy is the HTTP/SOCKS5 proxy URL (e.g., "http://127.0.0.1:7890" or "socks5://127.0.0.1:7891")
 	Proxy string
+	// ToolsDir is a directory containing the native subtitle-alignment helpers
+	// (libalass.so/libffmpeg.so/libffprobe.so on Android). Empty disables it.
+	ToolsDir string
+	// Explicit helper paths. Empty falls back to environment, ToolsDir, PATH.
+	AlassPath    string
+	FFmpegPath   string
+	FFprobePath  string
+	WhisperPath  string
+	WhisperModel string
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -57,6 +67,14 @@ type Server struct {
 	// dl 是下载队列管理器（异步任务、进度与调度，见 downloads.go）。
 	dl  *downloadManager
 	cfg Config
+
+	// 字幕自动校准（见 subtitlesync.go）。syncSettingsPath 为设置落盘位置，
+	// syncToken 只用于本机 ffmpeg 中继请求，永不下发客户端。
+	sync             *subsync.Manager
+	syncSettingsPath string
+	syncToken        string
+	syncLimiter      syncLimiter
+	prewarm          *prewarmScheduler
 
 	// username/password 是保存的 JavDB 凭据（来自登录或 session.json），
 	// JWT 失效时用于自动重登；与 auth 中间件无关，永不返回给前端。
@@ -203,6 +221,29 @@ func New(cfg Config) (*Server, error) {
 		password:  savedPass,
 	}
 	srv.dl = newDownloadManager(srv)
+	srv.prewarm = newPrewarmScheduler(srv)
+	srv.syncToken = newInternalSyncToken()
+	if dir, derr := storageDir(); derr == nil {
+		base := filepath.Join(dir, "subsync")
+		settingsPath := filepath.Join(base, "settings.json")
+		settings := subsync.LoadSettings(settingsPath)
+		cache, cerr := subsync.NewCache(filepath.Join(base, "cache"), int64(settings.CacheLimitMB)<<20)
+		if cerr != nil {
+			log.Printf("goserver: subtitle sync cache init failed: %v", cerr)
+		} else {
+			engine := subsync.NewCommandEngine(subsync.DiscoverTools(cfg.ToolsDir, subsync.ToolPaths{
+				Alass:        cfg.AlassPath,
+				FFmpeg:       cfg.FFmpegPath,
+				FFprobe:      cfg.FFprobePath,
+				Whisper:      cfg.WhisperPath,
+				WhisperModel: cfg.WhisperModel,
+			}))
+			srv.sync = subsync.NewManager(engine, cache, filepath.Join(base, "tmp"), settings)
+			srv.syncSettingsPath = settingsPath
+		}
+	} else {
+		log.Printf("goserver: subtitle sync disabled, storage dir: %v", derr)
+	}
 	return srv, nil
 }
 
@@ -274,6 +315,12 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /api/subtitles/search", s.handleSubtitlesSearch)
 	mux.HandleFunc("GET /api/subtitles/auto", s.handleSubtitlesAuto)
 	mux.HandleFunc("GET /api/subtitles/download", s.handleSubtitlesDownload)
+	// Automatic subtitle alignment (alass + ffmpeg) and TOP250 prewarm.
+	mux.HandleFunc("GET /api/subtitles/sync/config", s.handleSyncConfigGet)
+	mux.HandleFunc("POST /api/subtitles/sync/config", s.handleSyncConfigPost)
+	mux.HandleFunc("POST /api/subtitles/sync", s.handleSyncSubmit)
+	mux.HandleFunc("GET /api/subtitles/sync/jobs/{id}", s.handleSyncJob)
+	mux.HandleFunc("POST /api/subtitles/prewarm/run", s.handlePrewarmRun)
 	// Image proxy for Flutter Web (third-party CDNs send no CORS headers)
 	mux.HandleFunc("GET /api/img", s.handleImage)
 	// HLS relay: rewrite playlist & stream segments so browsers (no Referer control)
@@ -283,6 +330,9 @@ func (s *Server) Start() error {
 	// 否则按渐进媒体解析 m3u8 文本必然 Source error（旧路径保留兼容 Web 端 hls.js）。
 	mux.HandleFunc("GET /api/hls/playlist.m3u8", s.handleHlsPlaylist)
 	mux.HandleFunc("GET /api/hls/segment", s.handleHlsSegment)
+	// Suffix-preserving variant: ffmpeg decides how to probe a segment from its
+	// extension, so the relay name is kept in the path.
+	mux.HandleFunc("GET /api/hls/segment/{name}", s.handleHlsSegment)
 	// AACG 专栏（镜像自动发现，30 分钟目标缓存）
 	mux.HandleFunc("GET /api/aacg/home", s.handleAacgHome)
 	mux.HandleFunc("GET /api/aacg/categories", s.handleAacgCategories)
@@ -312,24 +362,33 @@ func (s *Server) Start() error {
 	}()
 
 	s.running = true
+	s.prewarm.Start()
 	return nil
 }
 
-// Stop gracefully shuts down the HTTP server.
+// Stop gracefully shuts down the HTTP server. It must not hold s.mu while
+// stopping workers: prewarm jobs call subtitlesClient, which takes s.mu.
 func (s *Server) Stop() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if !s.running || s.httpServer == nil {
+		s.mu.Unlock()
 		return nil
 	}
+	httpServer := s.httpServer
+	s.running = false
+	s.mu.Unlock()
 
+	if s.prewarm != nil {
+		s.prewarm.Stop()
+	}
+	// Cancel sync subprocesses before closing the listener: a running ffmpeg
+	// reads the local relay and should not outlive the server.
+	if s.sync != nil {
+		s.sync.Close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	err := s.httpServer.Shutdown(ctx)
-	s.running = false
-	return err
+	return httpServer.Shutdown(ctx)
 }
 
 // IsRunning returns whether the server is currently running.

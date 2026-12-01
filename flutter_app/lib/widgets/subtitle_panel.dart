@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../services/subtitle_service.dart';
+import '../services/subtitle_sync_service.dart';
 import 'subtitle_picker.dart';
 
 /// 帧率换算预设：值为「字幕时间 → 视频时间」的倍率。
@@ -20,12 +21,24 @@ class SubtitleSidePanel extends StatelessWidget {
   final Duration Function()? currentPosition;
   final VoidCallback onClose;
 
+  /// 自动校准状态由播放页持有；侧栏只展示与触发。
+  final bool syncBusy;
+  final String? syncIssue;
+  final SubsyncResult? syncSuggestion;
+  final VoidCallback? onAutoCalibrate;
+  final VoidCallback? onApplySuggestion;
+
   const SubtitleSidePanel({
     super.key,
     required this.movieNumber,
     required this.currentSubtitleLabel,
     required this.onClose,
     this.currentPosition,
+    this.syncBusy = false,
+    this.syncIssue,
+    this.syncSuggestion,
+    this.onAutoCalibrate,
+    this.onApplySuggestion,
   });
 
   static String _offsetLabel(int ms) {
@@ -183,6 +196,9 @@ class SubtitleSidePanel extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 8),
+                      const Divider(height: 16),
+                      _buildAutoSync(context, svc, hasSubtitle),
+                      const SizedBox(height: 8),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(
@@ -244,6 +260,106 @@ class SubtitleSidePanel extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+
+  Widget _buildAutoSync(
+      BuildContext context, SubtitleService svc, bool hasSubtitle) {
+    final key = svc.currentTimingKey ?? '';
+    final ignored = key.isNotEmpty && svc.isSyncIgnored(key);
+    final suggestion = syncSuggestion;
+    final hint = Theme.of(context).hintColor;
+    IconData icon;
+    String text;
+    Color? color;
+    if (syncBusy) {
+      icon = Icons.hourglass_top;
+      text = '自动校准：检测中…';
+    } else if (syncIssue != null && syncIssue!.isNotEmpty) {
+      icon = Icons.error_outline;
+      text = '自动校准不可用：$syncIssue';
+      color = Theme.of(context).colorScheme.error;
+    } else if (suggestion != null && !suggestion.isNeutral) {
+      final confidence = switch (suggestion.confidence) {
+        'high' => '高置信度',
+        'medium' => '中置信度',
+        _ => '低置信度',
+      };
+      icon = suggestion.isHigh ? Icons.auto_fix_high : Icons.info_outline;
+      text = '建议 ${_offsetLabel(suggestion.offsetMs)} · '
+          '×${suggestion.rate.toStringAsFixed(3)}'
+          '（$confidence，RMS ${suggestion.fitRmsMs.round()}ms'
+          '${suggestion.asrVerified ? '，ASR 印证' : ''}）';
+    } else if (suggestion != null) {
+      icon = Icons.check_circle_outline;
+      text = '自动校准完成：无需修正';
+    } else if (svc.timingSource == TimingSource.server) {
+      icon = Icons.auto_fix_high;
+      text = '已应用自动校准 ${_offsetLabel(svc.offsetMs)} · '
+          '×${svc.rate.toStringAsFixed(3)}';
+    } else if (ignored) {
+      icon = Icons.block;
+      text = '已忽略自动校准建议';
+    } else if (!hasSubtitle) {
+      icon = Icons.subtitles_off_outlined;
+      text = '加载字幕后可自动校准';
+    } else {
+      icon = Icons.auto_fix_high;
+      text = '播放稳定后自动检测';
+    }
+    final canApply = suggestion != null &&
+        !suggestion.isNeutral &&
+        svc.timingSource != TimingSource.server;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 18),
+            const SizedBox(width: 12),
+            const Text('自动校准', style: TextStyle(fontSize: 13)),
+            const Spacer(),
+            if (syncBusy)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(text, style: TextStyle(fontSize: 11, color: color ?? hint)),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: hasSubtitle && !syncBusy ? onAutoCalibrate : null,
+                child: const Text('自动校准', style: TextStyle(fontSize: 11)),
+              ),
+            ),
+            if (canApply) ...[
+              const SizedBox(width: 6),
+              Expanded(
+                child: FilledButton.tonal(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    minimumSize: const Size(0, 30),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: onApplySuggestion,
+                  child: const Text('应用建议', style: TextStyle(fontSize: 11)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
     );
   }
 

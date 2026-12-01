@@ -628,15 +628,15 @@ func TestAacgHlsProxy(t *testing.T) {
 		t.Fatalf("playlist-inner host not registered before response")
 	}
 	seg := aacgTestProxyURL(t, lines[6])
-	if seg.Path != "/api/hls/segment" || seg.Query().Get("u") != upstream.URL+"/media/seg1.ts" {
+	if seg.Path != "/api/hls/segment/seg1.ts" || seg.Query().Get("u") != upstream.URL+"/media/seg1.ts" {
 		t.Fatalf("segment line rewritten to %q", lines[6])
 	}
 	key := aacgTestProxyURI(t, lines[3])
-	if key.Path != "/api/hls/segment" || key.Query().Get("u") != upstream.URL+"/media/key.bin" {
+	if key.Path != "/api/hls/segment/key.bin" || key.Query().Get("u") != upstream.URL+"/media/key.bin" {
 		t.Fatalf("key URI rewritten to %q", lines[3])
 	}
 	init := aacgTestProxyURI(t, lines[4])
-	if init.Path != "/api/hls/segment" || init.Query().Get("u") != "https://inner.example.invalid/init.mp4" {
+	if init.Path != "/api/hls/segment/init.mp4" || init.Query().Get("u") != "https://inner.example.invalid/init.mp4" {
 		t.Fatalf("init URI rewritten to %q", lines[4])
 	}
 

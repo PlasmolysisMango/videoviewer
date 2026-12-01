@@ -17,13 +17,100 @@ env:
   FLUTTER_VERSION: '3.32.5'
 
 jobs:
-  # Build the Windows release: Flutter app with the Go server binary placed
-  # alongside it in the same folder (single artifact, ready to run).
-  build-windows:
+  # Build the native helpers used by subtitle auto-calibration. They are
+  # standalone executables (not linked into the Go server): alass is GPL-3.0,
+  # FFmpeg is built LGPL-only. See tools/native/README.md.
+  build-native-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and FFmpeg tarball
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/native/.build-android/src
+          key: native-android-r27c-${{ hashFiles('tools/native/build_android.sh') }}-${{ vars.FFMPEG_SHA256_ANDROID }}
+
+      - name: Install cargo-ndk
+        run: command -v cargo-ndk || cargo install cargo-ndk --locked
+
+      - name: Build Android arm64 helpers
+        env:
+          FFMPEG_VERSION: '7.1.1'
+          FFMPEG_SHA256: ${{ vars.FFMPEG_SHA256_ANDROID }}
+        run: |
+          chmod +x tools/native/build_android.sh
+          tools/native/build_android.sh -o native-out/android/arm64-v8a
+
+      - name: Verify Android helpers
+        run: |
+          ls -lh native-out/android/arm64-v8a
+          NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for lib in native-out/android/arm64-v8a/libalass.so \
+                     native-out/android/arm64-v8a/libffmpeg.so \
+                     native-out/android/arm64-v8a/libffprobe.so; do
+            file "$lib"
+            "$NDK_BIN/llvm-readelf" -h "$lib" | grep -q 'DYN (Shared object file)\|DYN (Position-Independent Executable file)\|EXEC'
+            "$NDK_BIN/llvm-readelf" -d "$lib" | grep NEEDED
+          done
+
+      - name: Upload Android helpers
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-tools-android
+          path: native-out/android/arm64-v8a/
+
+  build-native-windows:
     runs-on: windows-2022
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Cache downloaded archives and extracted tools
+        uses: actions/cache@v4
+        with:
+          path: tools/native/.build-windows
+          key: native-windows-${{ hashFiles('tools/native/build_windows.ps1') }}-${{ vars.ALASS_SHA256 }}
+
+      - name: Build Windows helpers
+        shell: pwsh
+        env:
+          ALASS_SHA256: ${{ vars.ALASS_SHA256 }}
+        run: tools/native/build_windows.ps1 -OutDir native-out/windows
+
+      - name: Upload Windows helpers
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-tools-windows
+          path: native-out/windows/
+
+  # Build the Windows release: Flutter app with the Go server binary placed
+  # alongside it in the same folder (single artifact, ready to run).
+  build-windows:
+    needs: [build-native-windows]
+    runs-on: windows-2022
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download native helpers
+        uses: actions/download-artifact@v4
+        with:
+          name: native-tools-windows
+          path: native-tools
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -61,6 +148,25 @@ jobs:
           Copy-Item javdbserver.exe
           flutter_app/build/windows/x64/runner/Release/javdbserver.exe
 
+      - name: Bundle native helpers next to the server
+        shell: pwsh
+        run: |
+          $dest = "flutter_app/build/windows/x64/runner/Release"
+          Copy-Item native-tools\alass.exe, native-tools\ffmpeg.exe, native-tools\ffprobe.exe $dest
+          Copy-Item native-tools\NATIVE-TOOLS.txt $dest
+          Copy-Item -Recurse native-tools\notices $dest\notices
+
+      - name: Verify bundled Windows tools
+        shell: pwsh
+        run: |
+          $dest = "flutter_app/build/windows/x64/runner/Release"
+          & "$dest\alass.exe" --version
+          & "$dest\ffmpeg.exe" -version | Select-Object -First 1
+          & "$dest\ffprobe.exe" -version | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $dest "javdbserver.exe"))) { throw "javdbserver.exe missing" }
+          if (-not (Test-Path (Join-Path $dest "notices"))) { throw "notices missing" }
+          Get-ChildItem $dest | Format-Table Name, Length -AutoSize
+
       - name: Upload Windows bundle (app + server)
         uses: actions/upload-artifact@v4
         with:
@@ -70,10 +176,35 @@ jobs:
   # Build the Flutter app for Android with the Go server embedded via gomobile.
   # The AAR is built in-place and never published as a standalone artifact.
   build-android:
+    needs: [build-native-android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 11076708
+          packages: 'platform-tools'
+
+      # gomobile bind (below) and Gradle both need the NDK, so install it
+      # before the AAR step. The version must match Flutter's
+      # FlutterExtension.ndkVersion for the pinned Flutter release (3.32.5);
+      # the helper build job uses its own r27c copy.
+      - name: Install Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "build-tools;35.0.0" \
+            "platforms;android-35" \
+            "ndk;26.3.11579264"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+
+      - name: Download native helpers into jniLibs
+        uses: actions/download-artifact@v4
+        with:
+          name: native-tools-android
+          path: flutter_app/android/app/src/main/jniLibs/arm64-v8a
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -84,13 +215,16 @@ jobs:
         run: |
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      # arm (32-bit) is kept so older devices can still install and run the
+      # app; only arm64 ships the alass/ffmpeg helpers, so sync shows as
+      # unavailable there.
       - name: Build gomobile AAR (embedded, not published)
         run: |
           mkdir -p flutter_app/android/app/libs
           gomobile bind \
-            -target=android/arm64 \
+            -target=android/arm,android/arm64 \
             -androidapi=21 \
             -o=flutter_app/android/app/libs/goserver.aar \
             ./pkg/goserver
@@ -108,18 +242,6 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'stable'
           cache: true
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 11076708
-          packages: 'platform-tools'
-
-      - name: Install Android SDK components
-        run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
-            "build-tools;35.0.0" \
-            "platforms;android-36"
 
       - name: Setup Android signing
         run: |
@@ -147,9 +269,19 @@ jobs:
         working-directory: ./flutter_app
         run: flutter pub get
 
-      - name: Build Android APK (arm64-v8a only)
+      - name: Build Android APK (arm + arm64)
         working-directory: ./flutter_app
-        run: flutter build apk --release --target-platform android-arm64
+        run: flutter build apk --release --target-platform android-arm,android-arm64
+
+      - name: APK size report
+        working-directory: ./flutter_app
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          ls -lh "$APK"
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/lib(alass|ffmpeg|ffprobe)\.so'
+          for lib in libalass.so libffmpeg.so libffprobe.so; do
+            unzip -l "$APK" | grep -q "lib/arm64-v8a/$lib" || { echo "missing $lib in APK" >&2; exit 1; }
+          done
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -162,20 +294,26 @@ jobs:
     needs: [build-windows, build-android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
 
       - name: Create release archives
         run: |
-          # Windows release: single folder with the Flutter app + javdbserver.exe
+          # Windows release: Flutter app + javdbserver.exe + native helpers
           mkdir -p release/windows
           cp -r videoviewer-windows/* release/windows/
           cd release/windows && zip -r ../../videoviewer-windows-x64.zip . && cd ../..
 
-          # Android release (Flutter app with embedded Go server)
+          # Android release (Flutter app with embedded Go server); license
+          # notices ship alongside the APK because the APK cannot carry them.
           mkdir -p release/android
           cp flutter-app-android-apk/app-release.apk release/android/videoviewer.apk
+          # Notices are platform-independent and produced by the native build.
+          cp -r native-tools-windows/notices release/android/notices
+          cp native-tools-windows/NATIVE-TOOLS.txt release/android/NATIVE-TOOLS.txt
           cd release/android && zip -r ../../videoviewer-android.zip . && cd ../..
 
       - name: Create GitHub Release

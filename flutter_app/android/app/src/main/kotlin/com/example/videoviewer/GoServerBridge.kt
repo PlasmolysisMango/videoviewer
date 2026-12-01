@@ -21,6 +21,7 @@ object GoServerBridge {
         token: String = "",
         cookie: String = "",
         downloadDir: String = "",
+        nativeLibDir: String = "",
     ): String? {
         return try {
             val goserver = Class.forName("goserver.Goserver")
@@ -28,6 +29,12 @@ object GoServerBridge {
             // 持久化状态（session/订阅）改存应用私有目录
             goserver.getMethod("setDataDir", String::class.java)
                 .invoke(null, filesDir)
+            // 字幕校准工具以 lib*.so 形式随 APK 安装到 nativeLibraryDir；
+            // 该目录是 Android 上少数允许 execve 的应用内路径。
+            if (nativeLibDir.isNotEmpty()) {
+                goserver.getMethod("setToolsDir", String::class.java)
+                    .invoke(null, nativeLibDir)
+            }
             val result = goserver.getMethod(
                 "startServer",
                 String::class.java,

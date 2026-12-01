@@ -876,6 +876,100 @@ class JavDBClient {
     }
   }
 
+  // ---- 字幕自动校准（后端 /api/subtitles/sync/*） ----
+
+  Map<String, dynamic> _decodeMap(http.Response response) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return const {};
+  }
+
+  Exception _apiError(http.Response response, String fallback) {
+    final msg = (_decodeMap(response)['error'] as String?)?.trim();
+    return Exception(msg != null && msg.isNotEmpty
+        ? msg
+        : '$fallback (HTTP ${response.statusCode})');
+  }
+
+  Future<Map<String, dynamic>> getSubsyncConfig() async {
+    final response = await _http.get(
+      Uri.parse('$baseUrl/api/subtitles/sync/config'),
+      headers: _headers,
+    );
+    if (response.statusCode != 200) {
+      throw _apiError(response, '字幕校准配置读取失败');
+    }
+    return _decodeMap(response);
+  }
+
+  /// 推送配置（任意子集）；返回后端合并后的完整配置。
+  Future<Map<String, dynamic>> setSubsyncConfig(
+      Map<String, dynamic> patch) async {
+    final response = await _http.post(
+      Uri.parse('$baseUrl/api/subtitles/sync/config'),
+      headers: _headers,
+      body: jsonEncode(patch),
+    );
+    if (response.statusCode != 200) {
+      throw _apiError(response, '字幕校准配置保存失败');
+    }
+    return _decodeMap(response);
+  }
+
+  /// 提交按需同步；命中缓存直接带 result，否则返回 job_id。
+  Future<Map<String, dynamic>> createSubsyncJob({
+    required String code,
+    required String playbackSource,
+    required String subtitleSource,
+    required String subtitleName,
+    required String lang,
+    required List<Map<String, dynamic>> cues,
+  }) async {
+    final response = await _http.post(
+      Uri.parse('$baseUrl/api/subtitles/sync'),
+      headers: _headers,
+      body: jsonEncode({
+        'code': code,
+        'playback_source': playbackSource,
+        'subtitle': {
+          'source': subtitleSource,
+          'name': subtitleName,
+          'lang': lang,
+          'cues': cues,
+        },
+      }),
+    );
+    if (response.statusCode != 200 && response.statusCode != 202) {
+      throw _apiError(response, '字幕同步提交失败');
+    }
+    return _decodeMap(response);
+  }
+
+  Future<Map<String, dynamic>> getSubsyncJob(String id) async {
+    final response = await _http.get(
+      Uri.parse('$baseUrl/api/subtitles/sync/jobs/$id'),
+      headers: _headers,
+    );
+    if (response.statusCode != 200) {
+      throw _apiError(response, '字幕同步进度读取失败');
+    }
+    return _decodeMap(response);
+  }
+
+  Future<Map<String, dynamic>> runPrewarm() async {
+    final response = await _http.post(
+      Uri.parse('$baseUrl/api/subtitles/prewarm/run'),
+      headers: _headers,
+      body: jsonEncode(const <String, dynamic>{}),
+    );
+    if (response.statusCode != 200 && response.statusCode != 202) {
+      throw _apiError(response, '预热启动失败');
+    }
+    return _decodeMap(response);
+  }
+
   // ---- AACG 专栏（镜像站，后端 /api/aacg/*） ----
 
   /// GET 并解析 JSON；非 200 统一抛出后端 error 文案。

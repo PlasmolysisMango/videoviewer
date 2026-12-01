@@ -68,6 +68,15 @@ android {
         }
     }
 
+    // Subtitle alignment helpers ship as jniLibs/*.so so the installer extracts
+    // them into nativeLibraryDir, where execve is permitted. Legacy packaging
+    // keeps them as real files instead of mapping them from the APK.
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             // Use release signing config if available, otherwise fall back to debug

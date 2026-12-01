@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -9,6 +10,7 @@ import '../api/client.dart';
 import '../services/data_saver.dart';
 import '../services/download_settings.dart';
 import '../services/logger.dart';
+import '../services/subtitle_sync_service.dart';
 import 'video_player_screen.dart' show PlayerDefaults;
 
 /// 存储位置弹窗中「自定义位置（文件管理器）」条目的哨兵值。
@@ -34,6 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   int _dlSpeedMbps = 0;
   StorageOption? _dlStorage;
   bool _pickDirAfterGrant = false; // 授权返回后自动打开目录选择器
+  Timer? _syncPoll;
 
   static const _autoWatchedKey = 'auto_mark_watched';
   static const _maxHeightKey = 'default_max_height';
@@ -42,13 +45,24 @@ class _SettingsScreenState extends State<SettingsScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SubtitleSyncService.instance.addListener(_onSyncChanged);
+    unawaited(SubtitleSyncService.instance.refreshConfig());
+    _syncPoll = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (mounted) unawaited(SubtitleSyncService.instance.refreshConfig());
+    });
     _load();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _syncPoll?.cancel();
+    SubtitleSyncService.instance.removeListener(_onSyncChanged);
     super.dispose();
+  }
+
+  void _onSyncChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -432,8 +446,113 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
+  Future<void> _toggleAutoSync(bool value) async {
+    final err = await SubtitleSyncService.instance.setAutoSync(value);
+    if (!mounted) return;
+    setState(() {});
+    if (err != null) _toast('保存失败：$err');
+  }
+
+  Future<void> _togglePrewarm(bool value) async {
+    final err = await SubtitleSyncService.instance.setPrewarm(value);
+    if (!mounted) return;
+    setState(() {});
+    if (err != null) _toast('保存失败：$err');
+  }
+
+  Future<void> _toggleAsr(bool value) async {
+    final err = await SubtitleSyncService.instance.setAsr(value);
+    if (!mounted) return;
+    setState(() {});
+    if (err != null) _toast(err);
+  }
+
+  Future<void> _pickSyncCacheLimit() async {
+    final svc = SubtitleSyncService.instance;
+    final options = <(int, String)>[
+      for (final mb in SubtitleSyncService.cacheLimitOptions) (mb, '$mb MB'),
+    ];
+    final picked = await _pickOption(options, svc.cacheLimitMb);
+    if (picked == null || picked == svc.cacheLimitMb) return;
+    final err = await svc.setCacheLimitMb(picked);
+    if (!mounted) return;
+    setState(() {});
+    if (err != null) _toast('保存失败：$err');
+  }
+
+  Future<void> _runPrewarmNow() async {
+    final ok = await SubtitleSyncService.instance.runPrewarm();
+    if (!mounted) return;
+    if (!ok) {
+      _toast(SubtitleSyncService.instance.lastError ?? '预热启动失败');
+      return;
+    }
+    _toast('已开始预热（需已登录 JavDB）');
+  }
+
+  void _showThirdPartyNotices() {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('第三方组件与许可证'),
+        content: const SingleChildScrollView(
+          child: SelectableText(
+            '字幕自动校准以独立进程调用以下组件，它们不会链接进本应用：\n\n'
+            'alass 2.0.0\n'
+            'GNU General Public License v3.0\n'
+            'https://github.com/kaegi/alass\n\n'
+            'FFmpeg / ffprobe\n'
+            'GNU Lesser General Public License v2.1 or later\n'
+            'Android 为 7.1.1 最小化构建（--disable-gpl --disable-nonfree），'
+            'Windows 使用 8.1 LGPL 构建。\n'
+            'https://ffmpeg.org/download.html\n\n'
+            '完整许可证文本位于仓库 third_party/notices/，Windows 发布包内为 '
+            'notices/，Android 发布 zip 内为 notices/。',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _syncCacheSubtitle() {
+    final svc = SubtitleSyncService.instance;
+    final used = SubtitleSyncService.mbLabel(svc.cache.usedBytes);
+    final limitBytes = svc.cache.limitBytes > 0
+        ? svc.cache.limitBytes
+        : svc.cacheLimitMb * 1024 * 1024;
+    final limit = SubtitleSyncService.mbLabel(limitBytes);
+    return '已用 $used / 上限 $limit · ${svc.cache.entries} 条';
+  }
+
+  String _prewarmSubtitle() {
+    final svc = SubtitleSyncService.instance;
+    final p = svc.prewarmStatus;
+    if (p.authRequired) return '未登录 JavDB，无法读取 TOP250';
+    if (p.running) return '预热中 ${p.done}/${p.total}';
+    if (p.lastError.isNotEmpty) return '上次失败：${p.lastError}';
+    if (!svc.prewarm) return '关闭 · 建议仅在 Wi-Fi 下开启';
+    return '待运行 · 每 6 小时自动检查';
+  }
+
+  String _syncToolsSubtitle() {
+    final svc = SubtitleSyncService.instance;
+    if (!svc.backendAvailable) return '后端不可用 · 不影响播放';
+    final t = svc.tools;
+    String mark(bool ok) => ok ? '✓' : '×';
+    final version = t.alassVersion.isEmpty ? '' : ' ${t.alassVersion}';
+    return 'alass$version ${mark(t.alass)} · ffmpeg ${mark(t.ffmpeg)} · '
+        'ffprobe ${mark(t.ffprobe)}';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final sync = SubtitleSyncService.instance;
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(
@@ -477,6 +596,56 @@ class _SettingsScreenState extends State<SettingsScreen>
               onTap: _pickBufferLimit,
             ),
           ],
+          const _SectionHeader('字幕与实验'),
+          SwitchListTile(
+            secondary: const Icon(Icons.auto_fix_high),
+            title: const Text('自动校准字幕'),
+            subtitle: Text(
+              sync.ready ? '发现高置信度时间轴修正时询问，不会自动应用' : '本机缺少 alass/ffmpeg，暂不可用',
+            ),
+            value: sync.autoSync,
+            onChanged: _toggleAutoSync,
+          ),
+          ListTile(
+            leading: const Icon(Icons.cleaning_services_outlined),
+            title: const Text('同步缓存上限'),
+            subtitle: Text(_syncCacheSubtitle()),
+            trailing: const Icon(Icons.arrow_drop_down),
+            onTap: _pickSyncCacheLimit,
+          ),
+          SwitchListTile(
+            secondary: const Icon(Icons.auto_awesome_motion),
+            title: const Text('TOP250 榜单预热'),
+            subtitle: Text(_prewarmSubtitle()),
+            value: sync.prewarm,
+            onChanged: _togglePrewarm,
+          ),
+          if (sync.prewarm)
+            ListTile(
+              leading: const Icon(Icons.play_circle_outline),
+              title: const Text('立即预热'),
+              subtitle: const Text('扫描 TOP250，为已有字幕的影片预先校准'),
+              onTap: _runPrewarmNow,
+            ),
+          SwitchListTile(
+            secondary: const Icon(Icons.record_voice_over_outlined),
+            title: const Text('实验：ASR 参考'),
+            subtitle: Text(
+              sync.tools.asr
+                  ? '使用外置 whisper.cpp 辅助校验（实验特性）'
+                  : (sync.tools.asrReason.isNotEmpty
+                      ? sync.tools.asrReason
+                      : '需在 Windows 端配置外置 whisper.cpp 与模型'),
+            ),
+            value: sync.asr,
+            onChanged: sync.tools.asr ? _toggleAsr : null,
+          ),
+          ListTile(
+            leading: Icon(
+                sync.ready ? Icons.check_circle_outline : Icons.info_outline),
+            title: const Text('同步引擎'),
+            subtitle: Text(_syncToolsSubtitle()),
+          ),
           const _SectionHeader('下载'),
           ListTile(
             leading: const Icon(Icons.download_outlined),
@@ -518,6 +687,12 @@ class _SettingsScreenState extends State<SettingsScreen>
             leading: Icon(Icons.info_outline),
             title: Text('VideoViewer'),
             subtitle: Text('JavDB 客户端 · 数据与 JavDB 账号同步'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.gavel_outlined),
+            title: const Text('第三方组件与许可证'),
+            subtitle: const Text('alass (GPL-3.0) · FFmpeg (LGPL-2.1)'),
+            onTap: _showThirdPartyNotices,
           ),
         ],
       ),

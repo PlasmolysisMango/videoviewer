@@ -18,6 +18,7 @@ import 'services/data_saver.dart';
 import 'services/download_settings.dart';
 import 'services/logger.dart';
 import 'services/subtitle_service.dart';
+import 'services/subtitle_sync_service.dart';
 
 String? _serverStartError;
 
@@ -94,6 +95,10 @@ Future<void> _runApp() async {
   // 字幕服务：绑定 API client 并恢复本地设置（字号/偏移/开关）。
   SubtitleService.bind(client);
   unawaited(SubtitleService.instance.loadSettings());
+
+  // 自动字幕校准：先读本地镜像，再异步拉取后端配置（不阻塞首屏）。
+  SubtitleSyncService.bind(client);
+  unawaited(SubtitleSyncService.instance.load());
 
   // 播放默认设置预读（默认清晰度上限），播放页同步读取。
   unawaited(PlayerDefaults.load());

@@ -55,21 +55,35 @@ class LoadedSubtitle {
   }
 }
 
+/// 时间轴修正的来源：手动调整永远优先于服务端自动校准。
+enum TimingSource { none, server, manual }
+
 /// 某个「视频 + 播放源 + 字幕」组合的时间轴修正。
 /// 显示时间 = 原字幕时间 * rate + offsetMs。rate 用于修正 23.976/25 等帧率差。
 class SubtitleTiming {
   final int offsetMs;
   final double rate;
+  final TimingSource source;
 
-  const SubtitleTiming({this.offsetMs = 0, this.rate = 1.0});
+  const SubtitleTiming({
+    this.offsetMs = 0,
+    this.rate = 1.0,
+    this.source = TimingSource.none,
+  });
 
   static const neutral = SubtitleTiming();
 
   bool get isNeutral => offsetMs == 0 && (rate - 1.0).abs() < 1e-9;
 
-  SubtitleTiming copyWith({int? offsetMs, double? rate}) => SubtitleTiming(
+  SubtitleTiming copyWith({
+    int? offsetMs,
+    double? rate,
+    TimingSource? source,
+  }) =>
+      SubtitleTiming(
         offsetMs: offsetMs ?? this.offsetMs,
         rate: rate ?? this.rate,
+        source: source ?? this.source,
       );
 
   /// 当前播放进度 → 原字幕时间（用于查找 cue）。
@@ -110,8 +124,11 @@ class SubtitleService extends ChangeNotifier {
   static const _kEnabled = 'subs.enabled';
   static const _kFontSize = 'subs.font_size';
   static const _kFontColor = 'subs.font_color';
-  static const _kTimings = 'subs.timing.v1';
+  static const _kTimings = 'subs.timing.v2';
+  static const _kTimingsV1 = 'subs.timing.v1';
+  static const _kIgnored = 'subs.sync.ignored.v1';
   static const _maxTimingEntries = 400;
+  static const _maxIgnoredEntries = 400;
   static const _maxOffsetMs = 600000; // ±10 分钟，覆盖片头广告
 
   bool enabled = true;
@@ -129,10 +146,13 @@ class SubtitleService extends ChangeNotifier {
   double get rate => _timing.rate;
 
   String? _timingKey;
+  String? get currentTimingKey => _timingKey;
+  TimingSource get timingSource => _timing.source;
   LoadedSubtitle? _currentSubtitle;
   LoadedSubtitle? get currentSubtitle => _currentSubtitle;
 
   final Map<String, SubtitleTiming> _timings = {};
+  final Set<String> _ignored = {};
   bool _timingsLoaded = false;
 
   Future<void> loadSettings() async {
@@ -141,14 +161,25 @@ class SubtitleService extends ChangeNotifier {
       enabled = prefs.getBool(_kEnabled) ?? true;
       fontSize = prefs.getDouble(_kFontSize) ?? 18;
       fontColor = prefs.getInt(_kFontColor) ?? 0xFFFFFFFF;
+      final rawV2 = prefs.getString(_kTimings);
+      final legacy = rawV2 == null || rawV2.isEmpty;
+      final raw = legacy ? prefs.getString(_kTimingsV1) : rawV2;
       _timings
         ..clear()
-        ..addAll(_decodeTimings(prefs.getString(_kTimings)));
+        ..addAll(_decodeTimings(
+          raw,
+          legacySource: legacy ? TimingSource.manual : TimingSource.none,
+        ));
+      _ignored
+        ..clear()
+        ..addAll(_decodeIgnored(prefs.getString(_kIgnored)));
       _timingsLoaded = true;
       final key = _timingKey;
       if (key != null && key.isNotEmpty) {
         _timing = _timings[key] ?? SubtitleTiming.neutral;
       }
+      // v1 条目迁移为 manual 后回写 v2，避免下次又走旧键。
+      if (legacy && _timings.isNotEmpty) unawaited(_persistTimings());
       notifyListeners();
     } catch (_) {}
   }
@@ -162,7 +193,10 @@ class SubtitleService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  static Map<String, SubtitleTiming> _decodeTimings(String? raw) {
+  static Map<String, SubtitleTiming> _decodeTimings(
+    String? raw, {
+    TimingSource legacySource = TimingSource.none,
+  }) {
     if (raw == null || raw.isEmpty) return const {};
     try {
       final decoded = jsonDecode(raw);
@@ -176,8 +210,48 @@ class SubtitleService extends ChangeNotifier {
         out[key] = SubtitleTiming(
           offsetMs: offset.round(),
           rate: rate.toDouble(),
+          source: _sourceFromName(value['source']) ?? legacySource,
         );
       });
+      return out;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static TimingSource? _sourceFromName(Object? raw) {
+    switch (raw) {
+      case 'server':
+        return TimingSource.server;
+      case 'manual':
+        return TimingSource.manual;
+      case 'none':
+        return TimingSource.none;
+      default:
+        return null;
+    }
+  }
+
+  static String _sourceName(TimingSource source) {
+    switch (source) {
+      case TimingSource.server:
+        return 'server';
+      case TimingSource.manual:
+        return 'manual';
+      case TimingSource.none:
+        return 'none';
+    }
+  }
+
+  static Set<String> _decodeIgnored(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const {};
+      final out = <String>{};
+      for (final item in decoded) {
+        if (item is String && item.isNotEmpty) out.add(item);
+      }
       return out;
     } catch (_) {
       return const {};
@@ -191,10 +265,72 @@ class SubtitleService extends ChangeNotifier {
         _kTimings,
         jsonEncode({
           for (final e in _timings.entries)
-            e.key: {'offset': e.value.offsetMs, 'rate': e.value.rate},
+            e.key: {
+              'offset': e.value.offsetMs,
+              'rate': e.value.rate,
+              'source': _sourceName(e.value.source),
+            },
         }),
       );
     } catch (_) {}
+  }
+
+  Future<void> _persistIgnored() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kIgnored, jsonEncode(_ignored.toList()));
+    } catch (_) {}
+  }
+
+  /// 用户点「忽略」：该 key 的自动建议不再弹窗（持久化，重进页面不打扰）。
+  void markSyncIgnored(String key) {
+    if (key.isEmpty) return;
+    _ignored.add(key);
+    while (_ignored.length > _maxIgnoredEntries) {
+      _ignored.remove(_ignored.first);
+    }
+    unawaited(_persistIgnored());
+    notifyListeners();
+  }
+
+  bool unmarkSyncIgnored(String key) {
+    final removed = _ignored.remove(key);
+    if (removed) unawaited(_persistIgnored());
+    return removed;
+  }
+
+  bool isSyncIgnored(String key) => key.isNotEmpty && _ignored.contains(key);
+
+  /// 应用服务端自动校准结果。自动路径（[force] 为 false）只在 key 仍是
+  /// 当前上下文、未被用户手动覆盖、未被忽略时生效；用户主动「应用建议」
+  /// 或侧栏「重新校准」传 force=true，可覆盖 manual/ignored。
+  /// 返回是否真的写入。
+  bool applyServerTiming({
+    required String key,
+    required int offsetMs,
+    required double rate,
+    bool force = false,
+  }) {
+    if (key.isEmpty || key != _timingKey) return false;
+    if (!force) {
+      if (_timing.source == TimingSource.manual) return false;
+      if (_ignored.contains(key)) return false;
+    }
+    final next = SubtitleTiming(
+      offsetMs: offsetMs.clamp(-_maxOffsetMs, _maxOffsetMs),
+      rate: rate.clamp(0.5, 2.0).toDouble(),
+      source: TimingSource.server,
+    );
+    if (next.offsetMs == _timing.offsetMs &&
+        (next.rate - _timing.rate).abs() < 1e-9 &&
+        next.source == _timing.source) {
+      return false;
+    }
+    _timing = next;
+    if (_ignored.remove(key)) unawaited(_persistIgnored());
+    _saveTiming();
+    notifyListeners();
+    return true;
   }
 
   /// 时间轴修正的存储键：视频 + 播放源/变体 + 字幕内容指纹。
@@ -234,7 +370,8 @@ class SubtitleService extends ChangeNotifier {
         ? SubtitleTiming.neutral
         : (_timings[key] ?? SubtitleTiming.neutral);
     final changed = next.offsetMs != _timing.offsetMs ||
-        (next.rate - _timing.rate).abs() > 1e-9;
+        (next.rate - _timing.rate).abs() > 1e-9 ||
+        next.source != _timing.source;
     _timing = next;
     if (changed) notifyListeners();
   }
@@ -263,7 +400,10 @@ class SubtitleService extends ChangeNotifier {
   }
 
   void setOffsetMs(int v) {
-    _timing = _timing.copyWith(offsetMs: v.clamp(-_maxOffsetMs, _maxOffsetMs));
+    _timing = _timing.copyWith(
+      offsetMs: v.clamp(-_maxOffsetMs, _maxOffsetMs),
+      source: TimingSource.manual,
+    );
     _saveTiming();
     notifyListeners();
   }
@@ -271,7 +411,10 @@ class SubtitleService extends ChangeNotifier {
   void nudgeOffset(int deltaMs) => setOffsetMs(_timing.offsetMs + deltaMs);
 
   void setRate(double v) {
-    _timing = _timing.copyWith(rate: v.clamp(0.5, 2.0).toDouble());
+    _timing = _timing.copyWith(
+      rate: v.clamp(0.5, 2.0).toDouble(),
+      source: TimingSource.manual,
+    );
     _saveTiming();
     notifyListeners();
   }
@@ -288,7 +431,7 @@ class SubtitleService extends ChangeNotifier {
   }
 
   void resetTiming() {
-    if (_timing.isNeutral) return;
+    if (_timing.isNeutral && _timing.source == TimingSource.none) return;
     _timing = SubtitleTiming.neutral;
     _saveTiming();
     notifyListeners();
