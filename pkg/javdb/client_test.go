@@ -287,6 +287,44 @@ func TestClientActorByIDMissFallsBackToNameSearch(t *testing.T) {
 	}
 }
 
+// MovieMeta is the detail-page path: metadata only, no magnet request.
+func TestClientMovieMetaSkipsMagnets(t *testing.T) {
+	st := newStub(t, routerHandler(map[string]string{
+		"/api/v4/movies/yxY7kW": apiBody(`{"movie":{"id":"yxY7kW","number":"SSIS-001","title":"標題一"}}`),
+	}))
+	c := newAPIClient(t, st)
+
+	d, err := c.MovieMeta(context.Background(), "yxY7kW")
+	requireNoErr(t, err)
+	if d.ID != "yxY7kW" || d.MagnetsFetched || len(d.Magnets) != 0 {
+		t.Fatalf("meta detail leaked magnets: %+v", d)
+	}
+	if n := st.count("/api/v1/movies/yxY7kW/magnets"); n != 0 {
+		t.Fatalf("magnet requests: %d, want 0", n)
+	}
+}
+
+// The magnet list is cached: expanding twice (or Movie after an expand) must
+// not hit the upstream again within the TTL.
+func TestClientMagnetsCached(t *testing.T) {
+	st := newStub(t, routerHandler(map[string]string{
+		"/api/v1/movies/yxY7kW/magnets": apiBody(`{"magnets":[
+		  {"name":"SSIS-001","hash":"abc123","size":"1073741824","cnsub":true,"hd":true,"files_count":1}]}`),
+	}))
+	c := newAPIClient(t, st, WithCache(time.Minute))
+
+	for i := 0; i < 2; i++ {
+		list, err := c.Magnets(context.Background(), "yxY7kW")
+		requireNoErr(t, err)
+		if len(list) != 1 || list[0].Hash != "abc123" {
+			t.Fatalf("magnets: %+v", list)
+		}
+	}
+	if n := st.count("/api/v1/movies/yxY7kW/magnets"); n != 1 {
+		t.Fatalf("magnet requests: %d, want 1", n)
+	}
+}
+
 func TestClientMovieRetriesUnknownIDAsCode(t *testing.T) {
 	// JavDB ids and video codes share one alphabet, so "aBCdE" is guessed as an
 	// id first. When that guess 404s the client must re-resolve it as a code.

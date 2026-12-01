@@ -6,6 +6,7 @@ import '../../services/backend_launcher.dart';
 import '../../services/logger.dart';
 import '../../widgets/common_ui.dart';
 import 'asmr_feed_list.dart';
+import 'asmr_gay_browse.dart';
 import 'asmr_search_screen.dart';
 
 /// ASMR 专区主页：分类（助眠视频/音频）+ 高频创作者标签 + 信息流。
@@ -27,6 +28,9 @@ class _AsmrSectionScreenState extends State<AsmrSectionScreen> {
   int? _categoryId;
   int? _tagId;
   int _feedSeq = 0;
+
+  /// 当前浏览源：asmr1（文章站）或 asmrgay（OpenList 文件站）。
+  String _source = 'asmr1';
 
   @override
   void initState() {
@@ -104,12 +108,53 @@ class _AsmrSectionScreenState extends State<AsmrSectionScreen> {
           ),
         ],
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? ErrorRetryView(error: _error!, onRetry: _loadHome)
-              : _buildBody(context),
+      body: Column(
+        children: [
+          // 源切换常驻：asmr1 文章流 / asmrgay 文件目录
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(
+                    value: 'asmr1',
+                    label: Text('asmr1.cc'),
+                    icon: Icon(Icons.article_outlined, size: 18),
+                  ),
+                  ButtonSegment(
+                    value: 'asmrgay',
+                    label: Text('基佬中心'),
+                    icon: Icon(Icons.folder_outlined, size: 18),
+                  ),
+                ],
+                selected: {_source},
+                showSelectedIcon: false,
+                onSelectionChanged: (selection) =>
+                    setState(() => _source = selection.first),
+              ),
+            ),
+          ),
+          Expanded(
+            child: _source == 'asmr1'
+                ? _buildAsmr1(context)
+                : AsmrGayBrowseView(
+                    key: const ValueKey('asmrgay-root'),
+                    client: _client,
+                    path: '/',
+                  ),
+          ),
+        ],
+      ),
     );
+  }
+
+  Widget _buildAsmr1(BuildContext context) {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null) {
+      return ErrorRetryView(error: _error!, onRetry: _loadHome);
+    }
+    return _buildBody(context);
   }
 
   Widget _buildBody(BuildContext context) {

@@ -403,37 +403,74 @@ func orPeriod(p Period) Period {
 // ---------------------------------------------------------------------------
 
 // Movie returns full metadata for an id ("yxY7kW", "824qk5") or a video code
-// ("MIDA-783"). The token is tried verbatim as an id first: app-API ids are
-// base62 and case-sensitive, and some are digits+lower-case ("824qk5"), a shape
-// no code heuristic can reliably separate from a user-typed code — normalising
-// such an id breaks the lookup (SONE-855 详情 not found 实锤）。When the id
-// lookup misses, the token is resolved as a video code. Results are cached.
+// ("MIDA-783"), including its torrent list. The token is tried verbatim as an
+// id first: app-API ids are base62 and case-sensitive, and some are
+// digits+lower-case ("824qk5"), a shape no code heuristic can reliably
+// separate from a user-typed code — normalising such an id breaks the lookup
+// (SONE-855 详情 not found 实锤）。When the id lookup misses, the token is
+// resolved as a video code. Results are cached.
 func (c *Client) Movie(ctx context.Context, idOrCode string) (*Detail, error) {
+	return c.movie(ctx, idOrCode, true)
+}
+
+// MovieMeta is Movie without the torrent list: one upstream request instead of
+// two on the app API. Use it wherever magnets are not displayed immediately
+// (detail page lazy-loads them, recommendations only need credits/genres).
+func (c *Client) MovieMeta(ctx context.Context, idOrCode string) (*Detail, error) {
+	return c.movie(ctx, idOrCode, false)
+}
+
+func (c *Client) movie(ctx context.Context, idOrCode string, withMagnets bool) (*Detail, error) {
 	token := strings.TrimSpace(idOrCode)
 	if token == "" {
 		return nil, fmt.Errorf("%w: empty movie reference", ErrInvalidQuery)
 	}
+
 	detail, err := c.detailByID(ctx, token)
 	if err != nil {
 		if m, ferr := c.FindByCode(ctx, token); ferr == nil && m.ID != "" {
 			detail, err = c.detailByID(ctx, m.ID)
 		}
 	}
-	if detail != nil {
-		// 题材等显示名统一转简体（筛选按 id，名称仅展示；转换幂等）。
-		for i := range detail.Genres {
-			detail.Genres[i].Name = ToSimplified(detail.Genres[i].Name)
-		}
-		for i := range detail.Tags {
-			detail.Tags[i] = ToSimplified(detail.Tags[i])
-		}
+	if detail != nil && withMagnets && !(detail.MagnetsFetched && len(detail.Magnets) > 0) {
+		// 网页版详情自带磁链表（detail.MagnetsFetched），无需再请求；
+		// app API 才有单独磁链接口，结果进缓存供后续展开/重复调用复用。
+		magnets, merr := c.Magnets(ctx, detail.ID)
+		c.mergeMagnets(detail, magnets, merr)
 	}
+	c.normalizeDetail(detail)
 	return detail, err
 }
 
+// mergeMagnets attaches a separately fetched list unless the detail page
+// already carried the magnets (web HTML "磁链" table).
+func (c *Client) mergeMagnets(detail *Detail, magnets []Magnet, err error) {
+	if detail == nil || err != nil {
+		return
+	}
+	if detail.MagnetsFetched && len(detail.Magnets) > 0 {
+		return
+	}
+	detail.Magnets = magnets
+	detail.MagnetsFetched = true
+	detail.MagnetsCount = len(magnets)
+}
+
+func (c *Client) normalizeDetail(detail *Detail) {
+	if detail == nil {
+		return
+	}
+	// 题材等显示名统一转简体（筛选按 id，名称仅展示；转换幂等）。
+	for i := range detail.Genres {
+		detail.Genres[i].Name = ToSimplified(detail.Genres[i].Name)
+	}
+	for i := range detail.Tags {
+		detail.Tags[i] = ToSimplified(detail.Tags[i])
+	}
+}
+
 func (c *Client) detailByID(ctx context.Context, id string) (*Detail, error) {
-	key := "detail:" + id
-	v, err := c.cache.Do(key, func() (any, error) {
+	v, err := c.cache.Do("detail:"+id, func() (any, error) {
 		return call(ctx, c, "detail "+id, func(ctx context.Context, b Backend) (any, error) {
 			d, ok := b.(Detailer)
 			if !ok {
@@ -446,43 +483,45 @@ func (c *Client) detailByID(ctx context.Context, id string) (*Detail, error) {
 			if detail.ID == "" {
 				detail.ID = id
 			}
-			if !detail.MagnetsFetched || len(detail.Magnets) == 0 {
-				if m, ok := b.(MagnetLister); ok {
-					if magnets, err := m.Magnets(ctx, id); err == nil {
-						detail.Magnets = magnets
-						detail.MagnetsFetched = true
-						detail.MagnetsCount = len(magnets)
-					}
-				}
-			}
 			return detail, nil
 		})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return v.(*Detail), nil
+	// 拷贝后交给调用方合并磁链/转简体，避免改动缓存里的共享对象。
+	d := *v.(*Detail)
+	return &d, nil
 }
 
 // Magnets returns the torrent list of a movie, from whichever backend has it.
+// Lists are cached (10 min TTL) so a detail-page expand and a subsequent full
+// Movie call share one upstream fetch.
 func (c *Client) Magnets(ctx context.Context, idOrCode string) ([]Magnet, error) {
 	id, err := c.resolveID(ctx, idOrCode)
 	if err != nil {
 		return nil, err
 	}
-	v, err := call(ctx, c, "magnets "+id, func(ctx context.Context, b Backend) (any, error) {
-		m, ok := b.(MagnetLister)
-		if !ok {
-			return nil, fmt.Errorf("%w: %s magnets", ErrUnsupported, b.Name())
+	v, err := c.cache.Do("magnets:"+id, func() (any, error) {
+		raw, err := call(ctx, c, "magnets "+id, func(ctx context.Context, b Backend) (any, error) {
+			m, ok := b.(MagnetLister)
+			if !ok {
+				return nil, fmt.Errorf("%w: %s magnets", ErrUnsupported, b.Name())
+			}
+			return m.Magnets(ctx, id)
+		})
+		if err != nil {
+			return nil, err
 		}
-		return m.Magnets(ctx, id)
+		magnets := raw.([]Magnet)
+		sortMagnets(magnets)
+		return magnets, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	magnets := v.([]Magnet)
-	sortMagnets(magnets)
-	return magnets, nil
+	// 拷贝一份，避免调用方排序/改动共享的缓存切片。
+	return append([]Magnet(nil), v.([]Magnet)...), nil
 }
 
 // BestMagnet picks the most useful torrent for a movie: subtitles first, then

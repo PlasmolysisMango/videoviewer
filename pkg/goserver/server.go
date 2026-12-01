@@ -19,6 +19,7 @@ import (
 
 	"videoviewer/pkg/aacg"
 	"videoviewer/pkg/asmr"
+	"videoviewer/pkg/asmrgay"
 	"videoviewer/pkg/av"
 	"videoviewer/pkg/av/browser"
 	"videoviewer/pkg/javdb"
@@ -91,6 +92,11 @@ type Server struct {
 	mu      sync.Mutex
 	running bool
 
+	// 主动重登（见 session.go refreshSessionIfExpired）：authMu 保证同一时刻
+	// 只有一次登录在途，authTriedAt 限制失败后的重试频率。
+	authMu      sync.Mutex
+	authTriedAt time.Time
+
 	// AV 探测结果缓存（key="source|code"，见 handleAVProbe）：上游站点
 	// 抓取重而探测结果变化慢，详情页反复进出时复用。
 	avProbeMu    sync.Mutex
@@ -114,6 +120,8 @@ type Server struct {
 	// asmr 专区：asmr1.cc 的 WordPress 内容与 abyssplayer 播放源解析（见
 	// asmr_handlers.go）；播放走 https://*.sssrr.org/sora 的 MP4 直链。
 	asmr *asmr.Client
+	// asmrGay 是第二数据源（asmrgay.com/OpenList 文件站，见 asmrgay_handlers.go）。
+	asmrGay *asmrgay.Client
 }
 
 // New creates a new Server with the given configuration.
@@ -212,6 +220,13 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("goserver: asmr client init failed: %v", asmrErr)
 	}
 
+	// ASMR 第二数据源：asmrgay.com 是 OpenList 文件站，走其 JSON API；
+	// 主站不可达时自动切换备用镜像（DefaultBaseURLs）。
+	asmrGayClient, asmrGayErr := asmrgay.New(asmrgay.Options{Proxy: cfg.Proxy})
+	if asmrGayErr != nil {
+		log.Printf("goserver: asmrgay client init failed: %v", asmrGayErr)
+	}
+
 	// 图片代理客户端：与主链路一致地走配置的代理。
 	imgTransport := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.Proxy != "" {
@@ -227,6 +242,7 @@ func New(cfg Config) (*Server, error) {
 		aacg:      aacgClient,
 		aacgKnown: loadAacgTargets(),
 		asmr:      asmrClient,
+		asmrGay:   asmrGayClient,
 		cfStore:   cfStore,
 		cfg:       cfg,
 		imgClient: imgClient,
@@ -359,6 +375,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /api/asmr/tags", s.handleAsmrTags)
 	mux.HandleFunc("GET /api/asmr/feed", s.handleAsmrFeed)
 	mux.HandleFunc("GET /api/asmr/article", s.handleAsmrArticle)
+	// 多源：asmr1.cc + asmrgay（OpenList 文件站），聚合搜索与目录浏览
+	mux.HandleFunc("GET /api/asmr/sources", s.handleAsmrSources)
+	mux.HandleFunc("GET /api/asmr/search", s.handleAsmrSearchAll)
+	mux.HandleFunc("GET /api/asmr/gay/list", s.handleAsmrGayList)
+	mux.HandleFunc("GET /api/asmr/gay/article", s.handleAsmrGayArticle)
 
 	// Apply CORS middleware
 	handler := cors(mux)

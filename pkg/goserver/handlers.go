@@ -456,10 +456,12 @@ func (s *Server) handleMovie(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := parts[3]
+	s.refreshSessionIfExpired(r.Context())
 
-	// cast=1：仅拉取影片详情（供搜索结果补演员用），跳过磁链查询减半上游请求。
-	if r.URL.Query().Get("cast") == "1" {
-		movie, err := s.javdb.Movie(r.Context(), id)
+	// cast=1 / magnets=0：只要影片详情，跳过磁链（详情页磁链区懒加载，
+	// 搜索结果补演员同理）。app API 下少一次上游往返。
+	if r.URL.Query().Get("cast") == "1" || r.URL.Query().Get("magnets") == "0" {
+		movie, err := s.javdb.MovieMeta(r.Context(), id)
 		if err != nil {
 			writeError(w, http.StatusNotFound, err.Error())
 			return
@@ -544,6 +546,8 @@ func (s *Server) handleRanking(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleMagnets serves the full torrent list: GET /api/magnets/{id}.
+// 详情页磁链区默认折叠，展开时才走这里（返回按中字/大小排序的完整列表）。
 func (s *Server) handleMagnets(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(r.URL.Path, "/")
 	if len(parts) < 4 {
@@ -552,7 +556,16 @@ func (s *Server) handleMagnets(w http.ResponseWriter, r *http.Request) {
 	}
 	id := parts[3]
 
-	magnets, err := s.javdb.BestMagnet(r.Context(), id)
+	s.refreshSessionIfExpired(r.Context())
+	var magnets []javdb.Magnet
+	err := s.withReauth(r.Context(), func(ctx context.Context) error {
+		list, merr := s.javdb.Magnets(ctx, id)
+		if merr != nil {
+			return merr
+		}
+		magnets = list
+		return nil
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -576,7 +589,9 @@ func (s *Server) handleSimilar(w http.ResponseWriter, r *http.Request) {
 	}
 	id := parts[3]
 
-	detail, err := s.javdb.Movie(r.Context(), id)
+	// 相似推荐只需要演员/系列/题材等元数据，不拉磁链。
+	s.refreshSessionIfExpired(r.Context())
+	detail, err := s.javdb.MovieMeta(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusNotFound, err.Error())
 		return

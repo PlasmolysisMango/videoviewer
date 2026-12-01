@@ -73,10 +73,16 @@ class JavDBClient {
   }
 
   /// 获取影片详情。cast=true 仅拉详情（跳过磁链查询），
-  /// 供搜索结果渐进补演员使用，速度快得多。
-  Future<Map<String, dynamic>> getMovie(String id, {bool cast = false}) async {
+  /// 供搜索结果渐进补演员使用，速度快得多。withMagnets=false 时磁链
+  /// 由详情页按需（展开磁链区）通过 getMagnets 单独加载。
+  Future<Map<String, dynamic>> getMovie(String id,
+      {bool cast = false, bool withMagnets = true}) async {
+    final params = <String, String>{
+      if (cast) 'cast': '1',
+      if (!withMagnets) 'magnets': '0',
+    };
     final uri = Uri.parse('$baseUrl/api/movie/$id')
-        .replace(queryParameters: cast ? {'cast': '1'} : null);
+        .replace(queryParameters: params.isEmpty ? null : params);
     final response = await _http.get(uri, headers: _headers);
 
     if (response.statusCode == 200) {
@@ -1088,5 +1094,37 @@ class JavDBClient {
       if (slug != null && slug.isNotEmpty) 'slug': slug,
     });
     return AsmrArticleDetail.fromJson(await _getJson(uri));
+  }
+
+  // ---- ASMR 第二源：asmrgay（OpenList 文件站，后端 /api/asmr/gay/*） ----
+
+  /// 浏览 OpenList 目录（path 为绝对路径，默认根目录）。
+  Future<AsmrFeedPage> asmrGayList({String path = '/', int page = 1}) async {
+    final uri = Uri.parse('$baseUrl/api/asmr/gay/list').replace(queryParameters: {
+      'path': path,
+      'page': page.toString(),
+    });
+    return AsmrFeedPage.fromJson(await _getJson(uri));
+  }
+
+  /// 解析 asmrgay 单个文件的播放直链。
+  Future<AsmrArticleDetail> asmrGayArticle(String path) async {
+    final uri = Uri.parse('$baseUrl/api/asmr/gay/article')
+        .replace(queryParameters: {'path': path});
+    return AsmrArticleDetail.fromJson(await _getJson(uri));
+  }
+
+  /// 双源聚合搜索：source 为 all / asmr1 / asmrgay。
+  Future<AsmrSearchResult> asmrSearch({
+    required String query,
+    String source = 'all',
+    int page = 1,
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/asmr/search').replace(queryParameters: {
+      'q': query,
+      'source': source,
+      'page': page.toString(),
+    });
+    return AsmrSearchResult.fromJson(await _getJson(uri));
   }
 }

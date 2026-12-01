@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strings"
 	"sync"
@@ -84,7 +85,23 @@ func New(opts Options) (*Client, error) {
 		mediaTransport = t.Clone()
 	}
 	media := &http.Client{Transport: mediaTransport}
-	jsonClient := &http.Client{Transport: transport, Timeout: timeout}
+	// 短链/播放器解析会跟随跳转：逐跳校验目标，避免被引向内网。
+	jsonClient := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 6 {
+				return fmt.Errorf("asmr: too many redirects")
+			}
+			if req.URL == nil || !publicHost(req.URL.Hostname()) {
+				return fmt.Errorf("asmr: redirect to disallowed host")
+			}
+			return nil
+		},
+	}
+	if jar, perr := cookiejar.New(nil); perr == nil {
+		jsonClient.Jar = jar
+	}
 
 	return &Client{
 		http:        jsonClient,

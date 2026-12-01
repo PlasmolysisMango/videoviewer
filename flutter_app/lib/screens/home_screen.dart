@@ -293,7 +293,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _openMovie(Movie movie) => _push(
-      context, MovieDetailScreen(movieId: movie.id, movieNumber: movie.number));
+      context,
+      MovieDetailScreen(
+        movieId: movie.id,
+        movieNumber: movie.number,
+        initial: movie,
+      ));
 
   /// 深色模式三态切换菜单：跟随系统 / 浅色 / 深色。
   Widget _buildThemeMenu(BuildContext context) {

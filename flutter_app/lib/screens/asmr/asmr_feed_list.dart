@@ -6,7 +6,7 @@ import '../../api/client.dart';
 import '../../services/image_url.dart';
 import '../../services/logger.dart';
 import '../../widgets/common_ui.dart';
-import 'asmr_article_screen.dart';
+import 'asmr_gay_browse.dart';
 
 /// ASMR 信息流：首屏加载 → 触底续页 → 下拉刷新（与 AACG 列表同一套状态机）。
 class AsmrFeedList extends StatefulWidget {
@@ -174,7 +174,7 @@ class _AsmrArticleTile extends StatelessWidget {
     final tagNames = article.tags.take(2).map((t) => t.name).join(' · ');
     return InkWell(
       borderRadius: BorderRadius.circular(14),
-      onTap: () => pushAsmrArticle(context, article, client),
+      onTap: () => openAsmrItem(context, article, client),
       child: Container(
         decoration: cardDecoration(context),
         padding: const EdgeInsets.all(10),

@@ -83,7 +83,7 @@ func (c *Client) Article(ctx context.Context, id int, slug string) (*ArticleDeta
 		ContentText: cleanText(post.Content.Rendered),
 		Streams:     []Stream{},
 	}
-	playerURL := PlayerURLFromContent(post.Content.Rendered)
+	playerURL := EmbedURLFromContent(post.Content.Rendered)
 	if playerURL == "" {
 		detail.Message = noStreamMessage
 		if strings.Contains(article.Category, "音频") {
@@ -92,7 +92,7 @@ func (c *Client) Article(ctx context.Context, id int, slug string) (*ArticleDeta
 		return detail, nil
 	}
 
-	streams, err := c.ResolveStreams(ctx, playerURL)
+	streams, err := c.streamsForEmbed(ctx, playerURL, article.URL)
 	if err != nil || len(streams) == 0 {
 		detail.Message = resolveErrMessage
 		return detail, nil

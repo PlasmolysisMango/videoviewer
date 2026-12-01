@@ -1,10 +1,14 @@
 package goserver
 
 import (
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // persistedSession caches the JavDB auth material so a login survives server
@@ -83,5 +87,60 @@ func clearSession() {
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		log.Printf("goserver: clear session: %v", err)
+	}
+}
+
+// authRetryInterval throttles proactive re-login attempts while they keep
+// failing (wrong password, upstream outage), so every request does not stall
+// on a doomed login round-trip.
+const authRetryInterval = 5 * time.Minute
+
+// jwtExpiry decodes the "exp" claim of a JWT. Signature verification is the
+// upstream's job; this only decides whether the session we hold is due for a
+// proactive refresh.
+func jwtExpiry(token string) (time.Time, bool) {
+	parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(token), "Bearer "), ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		if payload, err = base64.URLEncoding.DecodeString(parts[1]); err != nil {
+			return time.Time{}, false
+		}
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(claims.Exp, 0), true
+}
+
+// refreshSessionIfExpired re-logins ahead of a request when the app JWT has
+// expired or is missing. The app API now requires a session for detail and
+// magnet endpoints; without this, javdb silently falls back to HTML scraping,
+// which is several times slower and fails entirely when mirrors are blocked.
+func (s *Server) refreshSessionIfExpired(ctx context.Context) {
+	s.mu.Lock()
+	hasCreds := s.username != "" && s.password != ""
+	s.mu.Unlock()
+	if !hasCreds {
+		return
+	}
+	_, token := s.javdb.Session()
+	if exp, ok := jwtExpiry(token); ok && time.Now().Before(exp.Add(-2*time.Minute)) {
+		return
+	}
+
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	if time.Since(s.authTriedAt) < authRetryInterval {
+		return
+	}
+	s.authTriedAt = time.Now()
+	if err := s.relogin(ctx); err != nil {
+		log.Printf("goserver: proactive re-login failed: %v", err)
 	}
 }

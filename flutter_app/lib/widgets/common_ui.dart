@@ -244,7 +244,7 @@ class MovieCompactTile extends StatelessWidget {
   }
 }
 
-/// 点击跳影片详情。
+/// 点击跳影片详情。带上列表已有的 Movie，详情页首帧即可渲染标题/封面。
 void pushMovieDetail(BuildContext context, Movie movie) {
   Navigator.push(
     context,
@@ -252,6 +252,7 @@ void pushMovieDetail(BuildContext context, Movie movie) {
       builder: (_) => MovieDetailScreen(
         movieId: movie.id,
         movieNumber: movie.number,
+        initial: movie,
       ),
     ),
   );

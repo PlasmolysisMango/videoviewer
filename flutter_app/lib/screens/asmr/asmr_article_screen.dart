@@ -56,7 +56,9 @@ class _AsmrArticleScreenState extends State<AsmrArticleScreen> {
       _error = null;
     });
     try {
-      final detail = await widget.client.asmrArticle(id: widget.article.id);
+      final detail = widget.article.source == 'asmrgay'
+          ? await widget.client.asmrGayArticle(widget.article.path)
+          : await widget.client.asmrArticle(id: widget.article.id);
       if (!mounted) return;
       setState(() {
         _detail = detail;
@@ -73,9 +75,10 @@ class _AsmrArticleScreenState extends State<AsmrArticleScreen> {
   }
 
   /// Web 端由 HlsPlayerScreen 自行包装代理（url 传上游 + referer）；
-  /// 原生端在此包装为本机中继（ExoPlayer 直接请求中继并按 Range 拉流）。
+  /// 原生端在此包装为本机中继（ExoPlayer 直接请求中继并按 Range 拉流）；
+  /// 源站开放 CORS（direct=true）时两端都直连。
   String _playerUrl(AsmrStream stream) {
-    if (kIsWeb) return stream.url;
+    if (stream.direct || kIsWeb) return stream.url;
     final query = Uri(queryParameters: {
       'u': stream.url,
       if (stream.referer.isNotEmpty) 'ref': stream.referer,
@@ -89,10 +92,11 @@ class _AsmrArticleScreenState extends State<AsmrArticleScreen> {
     final video = VideoStream(
       url: _playerUrl(stream),
       referer: kIsWeb ? stream.referer : null,
-      format: 'mp4',
+      format: stream.format.isNotEmpty ? stream.format : 'mp4',
       resolution: stream.label,
       qualityHeight: stream.height > 0 ? stream.height : null,
-      source: 'asmr',
+      source: widget.article.source,
+      direct: stream.direct,
     );
     final Widget screen = kIsWeb
         ? HlsPlayerScreen(streams: [video], title: detail.article.title)

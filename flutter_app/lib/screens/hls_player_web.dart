@@ -60,7 +60,9 @@ class _HlsPlayerScreenState extends State<HlsPlayerScreen> {
   }
 
   /// 把上游 m3u8 包装为后端 HLS 代理地址（后端带 Referer 拉取并改写分片）。
+  /// 源站开放 CORS（direct=true）时直连，避免绕行本机代理。
   String _proxyUrl(VideoStream s) {
+    if (s.direct) return s.url;
     final params = <String, String>{'u': s.url};
     if (s.referer != null && s.referer!.isNotEmpty) {
       params['ref'] = s.referer!;
@@ -73,8 +75,10 @@ class _HlsPlayerScreenState extends State<HlsPlayerScreen> {
   bool _isDirect(VideoStream s) =>
       s.format == 'mp4' || !s.url.toLowerCase().contains('.m3u8');
 
-  /// MP4 直链同样经后端媒体中继（浏览器无法伪造 Referer，且后端有主机白名单）。
+  /// MP4 直链同样经后端媒体中继（浏览器无法伪造 Referer，且后端有主机白名单）；
+  /// direct=true 的源站开放 CORS，直接交给 video 元素。
   String _segmentUrl(VideoStream s) {
+    if (s.direct) return s.url;
     final params = <String, String>{'u': s.url};
     if (s.referer != null && s.referer!.isNotEmpty) {
       params['ref'] = s.referer!;

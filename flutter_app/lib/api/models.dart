@@ -213,6 +213,7 @@ class VideoStream {
   final bool? cnsub; // 来自中文字幕变体页
   final bool? ltx; // 来自 LTX 无码变体
   final String? format; // hls / mp4；mp4 为第三方托管直链
+  final bool direct; // true：源站开放 CORS，Web 端可直连（无需后端中继）
 
   VideoStream({
     required this.url,
@@ -225,6 +226,7 @@ class VideoStream {
     this.cnsub,
     this.ltx,
     this.format,
+    this.direct = false,
   });
 
   factory VideoStream.fromJson(Map<String, dynamic> json) {
@@ -239,6 +241,7 @@ class VideoStream {
       cnsub: json['cnsub'] as bool?,
       ltx: json['ltx'] as bool?,
       format: json['format'] as String?,
+      direct: json['direct'] as bool? ?? false,
     );
   }
 

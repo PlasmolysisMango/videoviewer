@@ -25,11 +25,15 @@ import 'video_player_screen.dart';
 class MovieDetailScreen extends StatefulWidget {
   final String movieId;
   final String movieNumber;
+  // 列表页已有的元数据：先渲染标题/封面，网络详情回来后再补全，
+  // 避免首次进入时整页转圈。
+  final Movie? initial;
 
   const MovieDetailScreen({
     super.key,
     required this.movieId,
     required this.movieNumber,
+    this.initial,
   });
 
   @override
@@ -74,6 +78,13 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   bool _isLoading = true;
   String? _error;
   int _galleryPage = 0;
+  // 磁链区默认折叠，展开时才请求（首次加载详情不再等待磁链）。
+  bool _magnetsExpanded = false;
+  bool _magnetsLoading = false;
+  bool _magnetsFetched = false;
+  String? _magnetsError;
+  // 相似推荐/评论延迟到详情返回后再发，避免与主详情的上游限速互相排队。
+  bool _secondaryStarted = false;
   // 字幕预加载：进入详情即后台拉取，就绪后显示简洁提示。
   LoadedSubtitle? _subtitle;
   // 字幕搜索状态：检查中（转圈提示）→ 完成（区分成功与无结果提示）。
@@ -86,19 +97,45 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   void initState() {
     super.initState();
     _client = JavDBClient(BackendLauncher.baseUrl);
+    final seed = widget.initial;
+    if (seed != null) {
+      _movieData = _seedFromMovie(seed);
+      _isLoading = false;
+    }
     _loadMovie();
-    _loadSimilar();
-    _loadReviews();
     _loadAvData();
     _loadSources();
     // 进入详情即计入观影历史（浏览过）；播放页再更新观看进度。
     HistoryService.recordView(
       id: widget.movieId,
       number: widget.movieNumber,
-      title: '',
-      cover: '',
+      title: seed?.title ?? '',
+      cover: seed?.coverUrl ?? '',
     );
     _preloadSubtitle();
+  }
+
+  /// 列表页已有字段拼成详情结构：标题/封面/评分等立即展示，
+  /// 缺的字段（演员、标签、预览图）由网络详情补齐。
+  Map<String, dynamic> _seedFromMovie(Movie m) => {
+        'id': m.id,
+        'number': m.number,
+        'title': m.title,
+        if (m.coverUrl != null) 'cover_url': m.coverUrl,
+        if (m.posterUrl != null) 'poster_url': m.posterUrl,
+        if (m.thumbUrl != null) 'thumb_url': m.thumbUrl,
+        if (m.releaseDate != null) 'release_date': m.releaseDate,
+        if (m.duration != null) 'duration': m.duration,
+        if (m.score != null) 'score': m.score,
+        if (m.previewImages != null) 'preview_images': m.previewImages,
+      };
+
+  /// 相似推荐/评论在详情主请求完成后再发，减少 JavDB 限速排队。
+  void _startSecondaryLoads() {
+    if (_secondaryStarted) return;
+    _secondaryStarted = true;
+    _loadSimilar();
+    _loadReviews();
   }
 
   /// 预加载字幕：详情页阶段提前拉取并缓存，就绪后显示「中文字幕已加载」，
@@ -152,6 +189,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         final result = (cached).cast<String, dynamic>();
         if (!mounted) return;
         setState(() => _applyMovieData(result));
+        _startSecondaryLoads();
         _loadMovieFresh();
         return;
       }
@@ -163,7 +201,9 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
   Future<void> _loadMovieFresh() async {
     try {
       AppLogger.info('Loading movie: ${widget.movieId}');
-      final result = await _client.getMovie(widget.movieId);
+      // 磁链改为详情页按需加载（展开磁链区时才请求）。
+      final result =
+          await _client.getMovie(widget.movieId, withMagnets: false);
       unawaited(DataCache.instance.write('movie.${widget.movieId}', result));
       if (!mounted) return;
       setState(() => _applyMovieData(result));
@@ -175,6 +215,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
         });
       }
       AppLogger.error('Failed to load movie', e);
+    } finally {
+      if (mounted) _startSecondaryLoads();
     }
   }
 
@@ -194,7 +236,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     }
 
     _movieData = result['movie'] as Map<String, dynamic>?;
-    _magnets = magnetsList;
+    // 详情响应不再带磁链；懒加载结果不能被后续刷新清空。
+    if (!_magnetsFetched) _magnets = magnetsList;
     _isLoading = false;
     // 元信息就绪，补全历史条目（番号/标题/封面，进度合并）。
     final m = _movieData;
@@ -236,6 +279,165 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     for (final u in urls.take(4)) {
       precacheImage(CachedNetworkImageProvider(resolveImageUrl(u)), context);
     }
+  }
+
+  /// 磁链区展开/收起：首次展开时才请求完整磁链列表（默认不加载）。
+  Future<void> _toggleMagnets() async {
+    if (_magnetsExpanded) {
+      setState(() => _magnetsExpanded = false);
+      return;
+    }
+    setState(() => _magnetsExpanded = true);
+    if (_magnetsFetched || _magnetsLoading) return;
+    await _loadMagnets();
+  }
+
+  Future<void> _loadMagnets() async {
+    setState(() {
+      _magnetsLoading = true;
+      _magnetsError = null;
+    });
+    try {
+      final result = await _client.getMagnets(widget.movieId);
+      final data = result['magnets'];
+      final list = <Magnet>[];
+      if (data is List) {
+        list.addAll(data
+            .map((m) => Magnet.fromJson((m as Map).cast<String, dynamic>())));
+      } else if (data is Map) {
+        list.add(Magnet.fromJson(data.cast<String, dynamic>()));
+      }
+      if (!mounted) return;
+      setState(() {
+        _magnets = list;
+        _magnetsFetched = true;
+        _magnetsLoading = false;
+      });
+    } catch (e) {
+      AppLogger.warning('Failed to load magnets: $e');
+      if (!mounted) return;
+      setState(() {
+        _magnetsError = e.toString();
+        _magnetsLoading = false;
+      });
+    }
+  }
+
+  /// 磁链区：标题行可点击展开，展开后才加载并渲染磁链卡片。
+  Widget _buildMagnetsSection() {
+    final hint = Theme.of(context).hintColor;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: _toggleMagnets,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+            child: Row(
+              children: [
+                const Text('磁链',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(width: 8),
+                if (_magnetsLoading)
+                  const SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                else if (_magnetsFetched)
+                  Text('${_magnets.length} 条',
+                      style: TextStyle(fontSize: 12, color: hint)),
+                const Spacer(),
+                Icon(
+                    _magnetsExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    size: 20,
+                    color: hint),
+              ],
+            ),
+          ),
+        ),
+        if (_magnetsExpanded) ...[
+          const SizedBox(height: 8),
+          if (_magnetsError != null)
+            Row(
+              children: [
+                Expanded(
+                  child: Text('磁链加载失败',
+                      style: TextStyle(
+                          fontSize: 13,
+                          color: Theme.of(context).colorScheme.error)),
+                ),
+                TextButton(
+                    onPressed: _magnetsLoading ? null : _loadMagnets,
+                    child: const Text('重试')),
+              ],
+            )
+          else if (_magnetsLoading)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text('加载中…', style: TextStyle(fontSize: 13, color: hint)),
+            )
+          else if (_magnets.isEmpty)
+            Text('暂无磁链', style: TextStyle(color: hint))
+          else
+            ..._magnets.map(_buildMagnetTile),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildMagnetTile(Magnet magnet) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: cardDecoration(context),
+      child: ListTile(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: Text(
+          magnet.name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+        ),
+        subtitle: Row(
+          children: [
+            if (magnet.sizeText != null)
+              Text('大小: ${magnet.sizeText}  ',
+                  style: TextStyle(
+                      fontSize: 12, color: Theme.of(context).hintColor)),
+            if (magnet.cnsub == true)
+              Text('中字  ',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.green.shade600,
+                      fontWeight: FontWeight.w600)),
+            if (magnet.hd == true)
+              const Text('HD  ',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.blue,
+                      fontWeight: FontWeight.w600)),
+          ],
+        ),
+        trailing: IconButton(
+          icon: const Icon(Icons.copy),
+          tooltip: '复制磁力链接',
+          onPressed: magnet.magnetUrl == null
+              ? null
+              : () async {
+                  await Clipboard.setData(
+                      ClipboardData(text: magnet.magnetUrl!));
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('磁力链接已复制')),
+                    );
+                  }
+                },
+        ),
+      ),
+    );
   }
 
   /// 相似推荐：与详情主内容并行拉取；失败静默，仅隐藏区块。
@@ -1287,66 +1489,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
             ],
           ),
           const SizedBox(height: 24),
-          // Magnets
-          const Text(
-            '磁链',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          if (_magnets.isEmpty)
-            Text('暂无磁链', style: TextStyle(color: Theme.of(context).hintColor))
-          else
-            ..._magnets.map((magnet) => Container(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  decoration: cardDecoration(context),
-                  child: ListTile(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
-                    title: Text(
-                      magnet.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 14, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Row(
-                      children: [
-                        if (magnet.sizeText != null)
-                          Text('大小: ${magnet.sizeText}  ',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context).hintColor)),
-                        if (magnet.cnsub == true)
-                          Text('中字  ',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.green.shade600,
-                                  fontWeight: FontWeight.w600)),
-                        if (magnet.hd == true)
-                          const Text('HD  ',
-                              style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.blue,
-                                  fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.copy),
-                      tooltip: '复制磁力链接',
-                      onPressed: magnet.magnetUrl == null
-                          ? null
-                          : () async {
-                              await Clipboard.setData(
-                                  ClipboardData(text: magnet.magnetUrl!));
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(content: Text('磁力链接已复制')),
-                                );
-                              }
-                            },
-                    ),
-                  ),
-                )),
+          // 磁链：默认折叠，展开后按需加载（不拖慢详情首屏）。
+          _buildMagnetsSection(),
           const SizedBox(height: 24),
           // 相似推荐（同女演员 / 同系列 / 同题材，后端聚合打分）
           _buildSimilarSection(),
