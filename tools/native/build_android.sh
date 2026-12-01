@@ -138,7 +138,7 @@ if [[ ! -d "$alass_src/.git" ]]; then
     https://github.com/kaegi/alass.git "$alass_src"
 fi
 pushd "$alass_src" >/dev/null
-cargo ndk -t arm64-v8a -p "$ANDROID_API" build --release
+cargo ndk -t arm64-v8a --platform "$ANDROID_API" build --release
 cp "target/aarch64-linux-android/release/alass-cli" "$OUT_DIR/libalass.so"
 popd >/dev/null
 
