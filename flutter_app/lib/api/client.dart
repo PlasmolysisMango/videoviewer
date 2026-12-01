@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 
 import '../services/backend_launcher.dart';
 import 'aacg_models.dart';
+import 'asmr_models.dart';
 import 'models.dart';
 
 class JavDBClient {
@@ -1046,5 +1047,46 @@ class JavDBClient {
     final single = data['url'] as String? ?? '';
     final legacy = single.isEmpty ? const <String>[] : <String>[single];
     return AacgProbeResult(urls: legacy, playable: legacy);
+  }
+
+  // ---- ASMR 专区（asmr1.cc，后端 /api/asmr/*） ----
+
+  /// 首屏：分类 + 高频标签（标签即创作者/演员）。
+  Future<AsmrHome> asmrHome() async {
+    return AsmrHome.fromJson(await _getJson(Uri.parse('$baseUrl/api/asmr/home')));
+  }
+
+  /// 标签分页（按作品数降序）；query 非空时按名称搜索。
+  Future<AsmrTagPage> asmrTags({String query = '', int page = 1}) async {
+    final uri = Uri.parse('$baseUrl/api/asmr/tags').replace(queryParameters: {
+      'page': page.toString(),
+      if (query.isNotEmpty) 'q': query,
+    });
+    return AsmrTagPage.fromJson(await _getJson(uri));
+  }
+
+  /// 文章流第 page 页，可按分类/标签/关键词筛选。
+  Future<AsmrFeedPage> asmrFeed({
+    int page = 1,
+    int? category,
+    int? tag,
+    String query = '',
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/asmr/feed').replace(queryParameters: {
+      'page': page.toString(),
+      if (category != null) 'category': category.toString(),
+      if (tag != null) 'tag': tag.toString(),
+      if (query.isNotEmpty) 'q': query,
+    });
+    return AsmrFeedPage.fromJson(await _getJson(uri));
+  }
+
+  /// 文章详情：正文 + 已解析的播放源（音频类无源，返回提示文案）。
+  Future<AsmrArticleDetail> asmrArticle({int? id, String? slug}) async {
+    final uri = Uri.parse('$baseUrl/api/asmr/article').replace(queryParameters: {
+      if (id != null) 'id': id.toString(),
+      if (slug != null && slug.isNotEmpty) 'slug': slug,
+    });
+    return AsmrArticleDetail.fromJson(await _getJson(uri));
   }
 }

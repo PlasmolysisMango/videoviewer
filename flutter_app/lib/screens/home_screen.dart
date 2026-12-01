@@ -16,6 +16,7 @@ import '../services/image_url.dart';
 import '../services/logger.dart';
 import '../widgets/common_ui.dart';
 import 'aacg/aacg_section_screen.dart';
+import 'asmr/asmr_section_screen.dart';
 import 'actor_catalog_screen.dart';
 import 'collection_screen.dart';
 import 'downloads_screen.dart';
@@ -365,6 +366,8 @@ class _HomeScreenState extends State<HomeScreen> {
                 () => const UserListsScreen()),
             _buildDrawerItem(context, Icons.newspaper, 'AACG 专栏',
                 () => const AacgSectionScreen()),
+            _buildDrawerItem(context, Icons.hearing, 'ASMR 专区',
+                () => const AsmrSectionScreen()),
             _buildDrawerItem(context, Icons.blur_off, 'LTX 专区',
                 () => const LtxScreen()),
             _buildDrawerItem(context, Icons.download_outlined, '下载',

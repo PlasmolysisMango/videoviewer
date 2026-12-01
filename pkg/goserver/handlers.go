@@ -1278,6 +1278,7 @@ var imageHostSuffixes = []string{
 	"jable.tv",              // Jable 站点及图片
 	"hohoj.tv", "ggjav.com", // HohoJ 站点及视频流
 	"javgg.net", "javcode.net", // JavGG 站点及封面 CDN
+	"asmr1.cc", // ASMR 专区站点及封面（WordPress uploads）
 }
 
 func imageHostAllowed(host string) bool {
@@ -1434,6 +1435,15 @@ func (s *Server) hlsFetcher(w http.ResponseWriter, raw string) (hlsFetchFunc, bo
 	if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") {
 		writeError(w, http.StatusBadRequest, "invalid media url")
 		return nil, false
+	}
+	if asmrMediaHostAllowed(pu.Hostname()) {
+		if s.asmr == nil {
+			writeError(w, http.StatusServiceUnavailable, "asmr client unavailable")
+			return nil, false
+		}
+		return func(ctx context.Context, u, referer, rangeHdr string) (*http.Response, error) {
+			return s.asmr.FetchMedia(ctx, u, referer, rangeHdr)
+		}, true
 	}
 	if staticMediaHostAllowed(pu.Hostname()) {
 		return s.fetchMedia, true

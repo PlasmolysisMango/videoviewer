@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"videoviewer/pkg/aacg"
+	"videoviewer/pkg/asmr"
 	"videoviewer/pkg/av"
 	"videoviewer/pkg/av/browser"
 	"videoviewer/pkg/javdb"
@@ -109,6 +110,10 @@ type Server struct {
 	// HLS 代理据此放行随机轮换的 CDN 域名（TTL 12h、容量 512，零值可用）。
 	aacgMediaMu    sync.Mutex
 	aacgMediaHosts map[string]time.Time
+
+	// asmr 专区：asmr1.cc 的 WordPress 内容与 abyssplayer 播放源解析（见
+	// asmr_handlers.go）；播放走 https://*.sssrr.org/sora 的 MP4 直链。
+	asmr *asmr.Client
 }
 
 // New creates a new Server with the given configuration.
@@ -200,6 +205,13 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("goserver: aacg client init failed: %v", err)
 	}
 
+	// ASMR 专区客户端：WordPress REST + abyssplayer 解析。站点无浏览器指纹
+	// 要求，标准 Transport 即可（媒体中继复用其无总超时的 client）。
+	asmrClient, asmrErr := asmr.New(asmr.Options{Proxy: cfg.Proxy})
+	if asmrErr != nil {
+		log.Printf("goserver: asmr client init failed: %v", asmrErr)
+	}
+
 	// 图片代理客户端：与主链路一致地走配置的代理。
 	imgTransport := http.DefaultTransport.(*http.Transport).Clone()
 	if cfg.Proxy != "" {
@@ -214,6 +226,7 @@ func New(cfg Config) (*Server, error) {
 		av:        avClient,
 		aacg:      aacgClient,
 		aacgKnown: loadAacgTargets(),
+		asmr:      asmrClient,
 		cfStore:   cfStore,
 		cfg:       cfg,
 		imgClient: imgClient,
@@ -341,6 +354,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /api/aacg/article", s.handleAacgArticle)
 	mux.HandleFunc("GET /api/aacg/image", s.handleAacgImage)
 	mux.HandleFunc("GET /api/aacg/probe", s.handleAacgProbe)
+	// ASMR 专区（asmr1.cc WordPress 内容 + abyssplayer 直链播放）
+	mux.HandleFunc("GET /api/asmr/home", s.handleAsmrHome)
+	mux.HandleFunc("GET /api/asmr/tags", s.handleAsmrTags)
+	mux.HandleFunc("GET /api/asmr/feed", s.handleAsmrFeed)
+	mux.HandleFunc("GET /api/asmr/article", s.handleAsmrArticle)
 
 	// Apply CORS middleware
 	handler := cors(mux)
