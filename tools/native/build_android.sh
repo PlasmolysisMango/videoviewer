@@ -67,6 +67,10 @@ if ! command -v cargo-ndk >/dev/null 2>&1; then
 fi
 
 mkdir -p "$WORK_DIR/src" "$OUT_DIR"
+# Build steps pushd into source trees; relative -o/WORK_DIR paths would then
+# resolve against the wrong directory (the CI passes a relative -o).
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+WORK_DIR="$(cd "$WORK_DIR" && pwd)"
 
 ffmpeg_tar="$WORK_DIR/src/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 if [[ ! -f "$ffmpeg_tar" ]]; then
