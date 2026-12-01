@@ -75,6 +75,7 @@ class _AsmrGayBrowseViewState extends State<AsmrGayBrowseView> {
   bool _loading = true;
   bool _loadingMore = false;
   String? _error;
+  String _message = '';
   int _seq = 0;
 
   @override
@@ -111,6 +112,7 @@ class _AsmrGayBrowseViewState extends State<AsmrGayBrowseView> {
       _items = [];
       _page = 1;
       _hasNext = false;
+      _message = '';
     });
     try {
       final page = await widget.client.asmrGayList(path: widget.path);
@@ -119,6 +121,7 @@ class _AsmrGayBrowseViewState extends State<AsmrGayBrowseView> {
         _items = page.items;
         _page = page.page;
         _hasNext = page.hasNext;
+        _message = page.message;
         _loading = false;
       });
     } catch (e) {
@@ -166,14 +169,20 @@ class _AsmrGayBrowseViewState extends State<AsmrGayBrowseView> {
         return ErrorRetryView(error: _error!, onRetry: _load);
       }
       return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.folder_open, size: 48, color: Theme.of(context).hintColor),
-            const SizedBox(height: 10),
-            Text('该目录暂无内容',
-                style: TextStyle(color: Theme.of(context).hintColor)),
-          ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.folder_open, size: 48, color: Theme.of(context).hintColor),
+              const SizedBox(height: 10),
+              Text(
+                _message.isNotEmpty ? _message : '该目录暂无内容',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Theme.of(context).hintColor),
+              ),
+            ],
+          ),
         ),
       );
     }

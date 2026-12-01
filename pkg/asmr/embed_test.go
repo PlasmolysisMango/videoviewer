@@ -70,8 +70,59 @@ func TestExtractDirectStream(t *testing.T) {
 	if stream == nil || stream.Format != "hls" {
 		t.Fatalf("m3u8: %+v", stream)
 	}
+	stream = extractDirectStream("https://cdn.example.com/v/page/", `<video src="/v/clip.mp4"></video>`, "")
+	if stream == nil || stream.URL != "https://cdn.example.com/v/clip.mp4" || stream.Format != "mp4" {
+		t.Fatalf("relative mp4: %+v", stream)
+	}
 	if stream := extractDirectStream("https://short.icu/x", "<p>nope</p>", ""); stream != nil {
 		t.Fatalf("expected nil, got %+v", stream)
+	}
+}
+
+func TestShortLinkCandidate(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"short link slug", "https://short.icu/A-Y9Lk-Ko", "https://player.abyssplayer.com/A-Y9Lk-Ko"},
+		{"nested path slug", "https://short.icu/v/A-Y9Lk-Ko", "https://player.abyssplayer.com/A-Y9Lk-Ko"},
+		{"unknown host", "https://ads.example.com/A-Y9Lk-Ko", ""},
+		{"too short slug", "https://short.icu/a", ""},
+		{"no slug", "https://short.icu/", ""},
+	}
+	for _, tc := range cases {
+		if got := shortLinkCandidate(tc.raw); got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := slugCandidate("https://short.icu/A-Y9Lk-Ko"); got != "https://player.abyssplayer.com/A-Y9Lk-Ko" {
+		t.Fatalf("slugCandidate: got %q", got)
+	}
+}
+
+func TestRedirectTargets(t *testing.T) {
+	page := unescapePage(`<script>window.location.replace("https:\/\/player.abyssplayer.com\/XyZ9Q");</script>` +
+		`<meta http-equiv="refresh" content="0;url=/go/next">`)
+	got := redirectTargets("https://short.icu/abc", page)
+	want := []string{"https://player.abyssplayer.com/XyZ9Q", "https://short.icu/go/next"}
+	if len(got) != len(want) {
+		t.Fatalf("targets = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("targets = %v, want %v", got, want)
+		}
+	}
+	if targets := redirectTargets("https://short.icu/abc", `<script>location="http://127.0.0.1/x"</script>`); len(targets) != 0 {
+		t.Fatalf("expected loopback target rejected, got %v", targets)
+	}
+}
+
+func TestIframeTargets(t *testing.T) {
+	got := iframeTargets("https://page.example/x", `<iframe src="/frame/y"></iframe><iframe src="//cdn.example/z"></iframe>`)
+	if len(got) != 2 || got[0] != "https://page.example/frame/y" || got[1] != "https://cdn.example/z" {
+		t.Fatalf("iframe targets = %v", got)
 	}
 }
 

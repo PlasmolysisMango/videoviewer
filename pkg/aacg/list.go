@@ -151,18 +151,42 @@ func listCard(card *goquery.Selection, base *url.URL) (ArticleSummary, error) {
 		return item, fmt.Errorf("aacg list: ambiguous card date")
 	}
 	item.PublishedAt = strings.TrimSpace(dates.AttrOr("content", ""))
-	card.Find("script").EachWithBreak(func(_ int, script *goquery.Selection) bool {
-		match := listCoverPattern.FindStringSubmatch(script.Text())
-		if match == nil {
-			return true
+	// 站点新版封面是 div.blog-background 上的懒加载属性，前缀每次渲染随机
+	// （x-/z-...），旧版写在 loadBannerDirect 脚本调用里。
+	if raw := lazyCoverURL(card); raw != "" {
+		item.CoverURL, err = contentURL(base, raw)
+		if err != nil {
+			return item, err
 		}
-		item.CoverURL, err = contentURL(base, match[1])
-		return false
-	})
+	}
+	if item.CoverURL == "" {
+		card.Find("script").EachWithBreak(func(_ int, script *goquery.Selection) bool {
+			match := listCoverPattern.FindStringSubmatch(script.Text())
+			if match == nil {
+				return true
+			}
+			item.CoverURL, err = contentURL(base, match[1])
+			return false
+		})
+	}
 	if err != nil {
 		return item, err
 	}
 	return item, nil
+}
+
+// lazyCoverURL 读取封面懒加载属性；属性名前缀由站点随机生成，按后缀匹配。
+func lazyCoverURL(card *goquery.Selection) string {
+	cover := card.Find("div.blog-background").First()
+	if cover.Length() == 0 {
+		return ""
+	}
+	for _, attr := range cover.Get(0).Attr {
+		if strings.HasSuffix(strings.ToLower(attr.Key), "-bg-loader-url") {
+			return strings.TrimSpace(attr.Val)
+		}
+	}
+	return ""
 }
 
 func listPagination(archive *goquery.Selection, base *url.URL) (Pagination, error) {

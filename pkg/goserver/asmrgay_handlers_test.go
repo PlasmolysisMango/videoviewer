@@ -16,15 +16,33 @@ func newAsmrGayTestServer(t *testing.T) (*Server, *httptest.Server) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/fs/list":
+			var body struct {
+				Path string `json:"path"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Path == "/asmr4/fragments" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 200, "message": "success",
+					"data": map[string]any{
+						"content": []map[string]any{
+							{"name": "2024-01-01", "is_dir": true, "type": 1},
+							{"name": "000.woff2", "is_dir": false, "size": 22459232, "type": 0},
+						},
+						"total": 2,
+					},
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"code": 200, "message": "success",
 				"data": map[string]any{
 					"content": []map[string]any{
 						{"name": "2024-01-01", "is_dir": true, "type": 1},
+						{"name": "[日南] 2023 合集", "is_dir": true, "type": 1},
 						{"name": "[日南][2024-01-01]x.m3u8", "is_dir": false, "size": 4809, "type": 2},
 						{"name": "000.woff2", "is_dir": false, "size": 22459232, "type": 0},
 					},
-					"total": 3,
+					"total": 4,
 				},
 			})
 		case "/api/fs/get":
@@ -78,7 +96,7 @@ func TestHandleAsmrGayList(t *testing.T) {
 	if len(resp.Items) != 2 {
 		t.Fatalf("items = %d", len(resp.Items))
 	}
-	if resp.Items[0]["title"] != "2024-01-01" || resp.Items[0]["is_dir"] != true || resp.Items[0]["playable"] != false {
+	if resp.Items[0]["title"] != "[日南] 2023 合集" || resp.Items[0]["is_dir"] != true || resp.Items[0]["playable"] != false {
 		t.Fatalf("dir item: %+v", resp.Items[0])
 	}
 	if resp.Items[1]["source"] != "asmrgay" || resp.Items[1]["playable"] != true || resp.Items[1]["format"] != "hls" {
@@ -86,6 +104,29 @@ func TestHandleAsmrGayList(t *testing.T) {
 	}
 	if resp.Items[1]["path"] != "/asmr4/日南_canan/2024/[日南][2024-01-01]x.m3u8" {
 		t.Fatalf("file path: %v", resp.Items[1]["path"])
+	}
+}
+
+func TestHandleAsmrGayListFragmentOnly(t *testing.T) {
+	srv, upstream := newAsmrGayTestServer(t)
+	defer upstream.Close()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/asmr/gay/list?path=/asmr4/fragments&page=1", nil)
+	srv.handleAsmrGayList(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Items   []map[string]any `json:"items"`
+		Message string           `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Items) != 0 || resp.Message == "" {
+		t.Fatalf("items=%d message=%q", len(resp.Items), resp.Message)
 	}
 }
 

@@ -21,6 +21,8 @@ const (
 	listTestCardOne         = `<article itemscope itemtype="http://schema.org/BlogPosting"><meta itemprop="url mainEntityOfPage" content="/archives/277594/" /><a href="/archives/277594/"><div class="post-card" id="post-card-277594"><script type="text/javascript">loadBannerDirect('https://pic.example.invalid/one.jpeg', '', document.querySelector('#post-card-277594'));</script><h2 class="post-card-title" itemprop="headline">First <em>headline</em></h2><span itemprop="datePublished" content="2026-10-03T17:37:24+00:00">2026 年 10 月 03 日</span></div></a></article>`
 	listTestCardTwo         = `<article itemscope itemtype="http://schema.org/BlogPosting"><meta itemprop="url mainEntityOfPage" content="/archives/277585/" /><a href="/archives/277585/"><div class="post-card" id="post-card-277585"><script type="text/javascript">loadBannerDirect('', '', document.querySelector('#post-card-277585'));</script><h2 class="post-card-title" itemprop="headline">Second headline</h2><span itemprop="datePublished" content="2026-10-03T17:30:00+00:00">2026 年 10 月 03 日</span></div></a></article>`
 	listTestShellCard       = `<article itemscope itemtype="http://schema.org/BlogPosting"><meta itemprop="url mainEntityOfPage" content="/archives/277664/" /><a href="/archives/277664/"><div class="post-card" id="post-card-277664"><script type="text/javascript">loadBannerDirect('https://pic.example.invalid/shell.jpeg', '', document.querySelector('#post-card-277664'));</script><div class="post-card-mask "><div class="post-card-container"><div class="post-card-info"></div></div></div></div></a></article>`
+	// 站点新版封面改为 div.blog-background 的懒加载属性。
+	listTestLazyCard = `<article itemscope itemtype="http://schema.org/BlogPosting"><meta itemprop="url mainEntityOfPage" content="/archives/277700/" /><a href="/archives/277700/"><div class="post-card" id="post-card-277700"><div class="blog-background" z-bg-loader-url="/uploads/lazy.jpeg" data-no-loading="1"></div><h2 class="post-card-title" itemprop="headline">Lazy headline</h2><span itemprop="datePublished" content="2026-11-01T10:00:00+00:00">2026 年 11 月 01 日</span></div></a></article>`
 )
 
 func listTestPage(archive string) string {
@@ -103,6 +105,19 @@ func TestCategoryList(t *testing.T) {
 		if err != nil || got.Title != "今日吃瓜" || len(got.Items) != 1 || got.Items[0].Title != "Second headline" ||
 			got.Pagination != (Pagination{Current: 1}) {
 			t.Fatalf("single page = %+v, %v", got, err)
+		}
+	})
+	t.Run("lazy cover attribute", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeTestHTML(w, listTestPage(listTestArchive(listTestFirstBreadcrumb, listTestLazyCard)))
+		}))
+		defer srv.Close()
+		got, err := newTestClient(t, srv, "").CategoryList(context.Background(), srv.URL+"/category/wpcz/", 1)
+		if err != nil || len(got.Items) != 1 {
+			t.Fatalf("lazy cover = %+v, %v", got, err)
+		}
+		if got.Items[0].CoverURL != srv.URL+"/uploads/lazy.jpeg" {
+			t.Fatalf("cover = %q", got.Items[0].CoverURL)
 		}
 	})
 	t.Run("skips titleless shell card", func(t *testing.T) {

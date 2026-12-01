@@ -3,6 +3,7 @@ package goserver
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -61,12 +62,21 @@ func gayItemJSON(item asmrgay.Item) map[string]any {
 	return out
 }
 
+// 日期目录只存放 HLS 分片（.woff2 伪装的 TS）或封面，进入后必然是空列表。
+var hlsDayDirRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+
 // visibleAsmrGayItems 过滤浏览器/搜索里没有意义的条目：HLS 分片（.woff2
-// 伪装的 TS）、封面等非媒体文件不展示，只保留目录与可播放媒体。
+// 伪装的 TS）、封面等非媒体文件与日期分片目录不展示，只保留目录与可播放媒体。
 func visibleAsmrGayItems(items []asmrgay.Item) []asmrgay.Item {
 	out := make([]asmrgay.Item, 0, len(items))
 	for _, item := range items {
-		if item.IsDir || asmrgay.Playable(item.Name) {
+		if item.IsDir {
+			if !hlsDayDirRe.MatchString(item.Name) {
+				out = append(out, item)
+			}
+			continue
+		}
+		if asmrgay.Playable(item.Name) {
 			out = append(out, item)
 		}
 	}
@@ -110,13 +120,19 @@ func (s *Server) handleAsmrGayList(w http.ResponseWriter, r *http.Request) {
 		}
 		result = next
 	}
+	items := gayItemsJSON(result.Items)
+	message := ""
+	if len(items) == 0 && result.Total > 0 {
+		message = "该目录只包含 HLS 分片或封面，没有独立播放文件；请返回上一级选择 .m3u8 作品"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"source":   "asmrgay",
 		"path":     path,
 		"page":     result.Page,
 		"total":    result.Total,
 		"has_next": result.HasNext,
-		"items":    gayItemsJSON(result.Items),
+		"items":    items,
+		"message":  message,
 	})
 }
 

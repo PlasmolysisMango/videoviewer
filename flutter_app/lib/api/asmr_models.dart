@@ -108,6 +108,7 @@ class AsmrFeedPage {
   final int maxPage;
   final int total;
   final bool hasNext;
+  final String message;
 
   AsmrFeedPage({
     required this.items,
@@ -115,6 +116,7 @@ class AsmrFeedPage {
     required this.maxPage,
     required this.total,
     required this.hasNext,
+    this.message = '',
   });
 
   factory AsmrFeedPage.fromJson(Map<String, dynamic> json) {
@@ -127,6 +129,7 @@ class AsmrFeedPage {
       maxPage: json['max_page'] as int? ?? 0,
       total: json['total'] as int? ?? 0,
       hasNext: json['has_next'] as bool? ?? false,
+      message: json['message'] as String? ?? '',
     );
   }
 }
