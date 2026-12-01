@@ -55,11 +55,21 @@ type SyncResult struct {
 	FitRMSMs        float64    `json:"fit_rms_ms"`
 	SpanMs          int64      `json:"span_ms"`
 	TimingKey       string     `json:"timing_key"`
+	Version         int        `json:"version,omitempty"`
+	VerifyScore     float64    `json:"verify_score,omitempty"`
 	Warnings        []string   `json:"warnings,omitempty"`
 	ASRUsed         bool       `json:"asr_used,omitempty"`
 	ASRAgreement    float64    `json:"asr_agreement,omitempty"`
 	ASRVerified     bool       `json:"asr_verified,omitempty"`
 	ASRDidNotVerify bool       `json:"asr_did_not_verify,omitempty"`
+}
+
+// ResultVersion invalidates cached timings produced by an older alignment
+// algorithm. Bump it whenever a cached result could now be different.
+const ResultVersion = 3
+
+func currentResult(res SyncResult) bool {
+	return res.Version >= ResultVersion
 }
 
 // Job is the JSON-friendly view returned to the client.
@@ -189,17 +199,22 @@ func (m *Manager) CacheStats() CacheStats {
 	return m.cache.Stats()
 }
 
-// HasResult reports whether a timing recommendation is already cached.
+// HasResult reports whether a current timing recommendation is already cached.
 func (m *Manager) HasResult(key string) bool {
-	return m.cache != nil && m.cache.HasResult(key)
+	_, ok := m.ResultForKey(key)
+	return ok
 }
 
-// ResultForKey returns a cached result.
+// ResultForKey returns a cached result produced by the current algorithm.
 func (m *Manager) ResultForKey(key string) (SyncResult, bool) {
 	if m.cache == nil {
 		return SyncResult{}, false
 	}
-	return m.cache.GetResult(key)
+	res, ok := m.cache.GetResult(key)
+	if !ok || !currentResult(res) {
+		return SyncResult{}, false
+	}
+	return res, true
 }
 
 // Cache exposes the underlying result/audio cache.
@@ -260,7 +275,7 @@ func (m *Manager) Submit(spec JobSpec) (*Job, *SyncResult, error) {
 		return nil, nil, fmt.Errorf("%w: empty timing key", ErrInvalidSpec)
 	}
 	if m.cache != nil {
-		if res, ok := m.cache.GetResult(key); ok {
+		if res, ok := m.cache.GetResult(key); ok && currentResult(res) {
 			return nil, &res, nil
 		}
 		if m.cache.IsNegative(key) {
@@ -599,6 +614,7 @@ func (m *Manager) execute(ctx context.Context, j *queueJob) {
 		Method: "alass", Engine: strings.TrimSpace(st.AlassVersion),
 		CueCount: outcome.CueCount, AudioSeconds: window, WindowSeconds: window,
 		FitRMSMs: outcome.FitRMSMs, SpanMs: outcome.SpanMs, TimingKey: j.key,
+		Version: ResultVersion, VerifyScore: outcome.VerifyScore,
 		Warnings: append([]string(nil), outcome.Warnings...),
 	}
 	if result.Engine == "" {

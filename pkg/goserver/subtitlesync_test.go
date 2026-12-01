@@ -379,7 +379,7 @@ func TestSyncSubmitCachedResult(t *testing.T) {
 	cues := []subsync.Cue{{StartMs: 1000, EndMs: 2000, Text: "x"}}
 	meta := subsync.SubtitleMeta{Source: "cat", Name: "a.srt", Lang: "zh"}
 	key := subsync.TimingKey("ABC-1", "missav|", meta, cues)
-	cache.PutResult(key, subsync.SyncResult{OffsetMs: -7100, Rate: 1, Confidence: subsync.ConfidenceHigh, TimingKey: key})
+	cache.PutResult(key, subsync.SyncResult{OffsetMs: -7100, Rate: 1, Confidence: subsync.ConfidenceHigh, TimingKey: key, Version: subsync.ResultVersion})
 
 	s := &Server{sync: m}
 	body, _ := json.Marshal(syncRequest{

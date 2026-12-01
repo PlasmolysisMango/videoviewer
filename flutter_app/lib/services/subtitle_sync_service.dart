@@ -126,6 +126,8 @@ class SubsyncResult {
 
   bool get isHigh => confidence == 'high';
 
+  bool get isLow => confidence == 'low';
+
   bool get isNeutral => offsetMs == 0 && (rate - 1.0).abs() < 1e-9;
 
   /// 只有高置信度且确有修正（≥100ms 或帧率变化）时才值得打断用户确认。

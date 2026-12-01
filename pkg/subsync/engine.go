@@ -421,6 +421,26 @@ func (e *CommandEngine) Align(ctx context.Context, referenceSRT, audioFile, work
 			}
 		}
 	}
+
+	anchors := make([]AlignOutcome, 0, 2)
+	if offsetOutcome != nil {
+		anchors = append(anchors, *offsetOutcome)
+	}
+	if rateOutcome != nil && (offsetOutcome == nil ||
+		rateOutcome.Rate != offsetOutcome.Rate || rateOutcome.OffsetMs != offsetOutcome.OffsetMs) {
+		anchors = append(anchors, *rateOutcome)
+	}
+	if len(anchors) > 0 {
+		if verified, ok := e.verifyAlignment(ctx, referenceSRT, ref, audioFile, workDir, anchors); ok {
+			if len(ParseAlassLog(offsetLog)) == 0 && len(ParseAlassLog(rateLog)) == 0 {
+				verified.Warnings = append(verified.Warnings, "alass 未报告分块偏移")
+			}
+			return verified, nil
+		}
+	}
+
+	// Audio verification is unavailable (no ffmpeg or undecodable audio):
+	// fall back to the historical alass-only choice.
 	if rateOutcome != nil && rateOutcome.RateAccepted {
 		return *rateOutcome, nil
 	}

@@ -26,6 +26,8 @@ type AlignOutcome struct {
 	SecondHalfRMSMs float64    `json:"second_half_rms_ms"`
 	CueCount        int        `json:"cue_count"`
 	SpanMs          int64      `json:"span_ms"`
+	VerifyScore     float64    `json:"verify_score,omitempty"`
+	VerifyMargin    float64    `json:"verify_margin,omitempty"`
 	Warnings        []string   `json:"warnings,omitempty"`
 }
 

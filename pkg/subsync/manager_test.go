@@ -150,6 +150,44 @@ func TestManagerResultAndCachedSubmit(t *testing.T) {
 	}
 }
 
+// TestManagerIgnoresStaleResultVersion pins the cache-busting mechanism for
+// results produced by the pre-verification engine: they must be treated as
+// misses and recomputed, then replaced by a current-version entry.
+func TestManagerIgnoresStaleResultVersion(t *testing.T) {
+	eng := &fakeEngine{outcome: AlignOutcome{
+		OffsetMs: -7100, Rate: 1, RawRate: 1, Confidence: ConfidenceHigh,
+		FitRMSMs: 50, CueCount: 20, SpanMs: 190_000, VerifyScore: 0.5,
+	}}
+	m, cache := newTestManager(t, eng)
+	spec := specFor("ABC-014")
+	key := TimingKey(spec.Code, spec.PlaybackSource, spec.Subtitle, spec.Cues)
+	cache.PutResult(key, SyncResult{
+		OffsetMs: -24280, Rate: 1, Confidence: ConfidenceHigh,
+		TimingKey: key, Version: ResultVersion - 1,
+	})
+	if _, ok := m.ResultForKey(key); ok {
+		t.Fatal("stale result served as current")
+	}
+	if _, ok := cache.GetResult(key); !ok {
+		t.Fatal("fixture setup: stale entry missing from cache")
+	}
+
+	job, cached, err := m.Submit(spec)
+	if err != nil || job == nil || cached != nil {
+		t.Fatalf("stale cache must be a miss: job=%v cached=%v err=%v", job, cached, err)
+	}
+	done := waitJob(t, m, job.ID)
+	if done.State != JobDone || done.Result == nil || done.Result.OffsetMs != -7100 {
+		t.Fatalf("job=%+v", done)
+	}
+	if done.Result.Version != ResultVersion {
+		t.Fatalf("result version=%d want %d", done.Result.Version, ResultVersion)
+	}
+	if res, ok := m.ResultForKey(key); !ok || res.OffsetMs != -7100 {
+		t.Fatalf("refreshed result=%+v ok=%v", res, ok)
+	}
+}
+
 func TestManagerDeduplicatesSameKey(t *testing.T) {
 	eng := &fakeEngine{blockCh: make(chan struct{}), outcome: AlignOutcome{Confidence: ConfidenceHigh}}
 	m, _ := newTestManager(t, eng)

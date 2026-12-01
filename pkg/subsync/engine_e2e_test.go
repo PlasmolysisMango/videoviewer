@@ -110,6 +110,69 @@ func TestEngineEndToEndRealTools(t *testing.T) {
 	})
 }
 
+// TestEngineEndToEndTrailingAudio covers the failure mode where the extracted
+// window contains speech after the subtitle's coverage: alass' global block
+// then locks onto the wrong dialogue. It uses the 300-second sample whose
+// first 150 seconds follow trusted150.srt and requires sample.wav in
+// SUBSYNC_E2E_DIR.
+func TestEngineEndToEndTrailingAudio(t *testing.T) {
+	dir := os.Getenv("SUBSYNC_E2E_DIR")
+	if dir == "" {
+		t.Skip("set SUBSYNC_E2E_DIR to run the real-tool e2e test")
+	}
+	tools := DiscoverTools("", ToolPaths{})
+	if tools.Alass == "" || tools.FFmpeg == "" || tools.FFprobe == "" {
+		t.Fatalf("SUBSYNC_E2E_DIR is set but tools are missing: %+v", tools)
+	}
+	wav := filepath.Join(dir, "sample.wav")
+	trustedPath := filepath.Join(dir, "trusted150.srt")
+	trusted, err := os.ReadFile(trustedPath)
+	if err != nil {
+		t.Skipf("sample.wav fixture unavailable: %v", err)
+	}
+	work := t.TempDir()
+	shifted := filepath.Join(work, "shift7214.srt")
+	late := filepath.Join(work, "late30000.srt")
+	if err := os.WriteFile(shifted, []byte(shiftSRT(string(trusted), 7214)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(late, []byte(shiftSRT(string(trusted), 30000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewCommandEngine(tools)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	for _, tc := range []struct {
+		name string
+		srt  string
+		want int
+	}{
+		{"shifted", shifted, -7214},
+		{"late", late, -30000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := eng.Align(ctx, tc.srt, wav, filepath.Join(work, tc.name))
+			if err != nil {
+				t.Fatalf("Align: %v", err)
+			}
+			t.Logf("%s: %s score=%.3f margin=%.3f", tc.name, out, out.VerifyScore, out.VerifyMargin)
+			if d := out.OffsetMs - tc.want; d < -400 || d > 400 {
+				t.Fatalf("offset %dms, want %d±400ms", out.OffsetMs, tc.want)
+			}
+			if out.RateAccepted || math.Abs(out.Rate-1) > 1e-9 {
+				t.Fatalf("trailing audio must not invent an fps change, got %v", out.Rate)
+			}
+			if out.Confidence != ConfidenceHigh {
+				t.Fatalf("confidence %s, want high (score %.3f margin %.3f)", out.Confidence, out.VerifyScore, out.VerifyMargin)
+			}
+			if out.VerifyScore < verifyMinHighScore {
+				t.Fatalf("verify score %.3f below high threshold", out.VerifyScore)
+			}
+		})
+	}
+}
+
 func readFile(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)

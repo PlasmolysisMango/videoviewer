@@ -309,6 +309,7 @@ class SubtitleSidePanel extends StatelessWidget {
     }
     final canApply = suggestion != null &&
         !suggestion.isNeutral &&
+        !suggestion.isLow &&
         svc.timingSource != TimingSource.server;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
