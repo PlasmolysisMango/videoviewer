@@ -11,6 +11,8 @@ import '../services/data_saver.dart';
 import '../services/download_settings.dart';
 import '../services/logger.dart';
 import '../services/subtitle_sync_service.dart';
+import '../services/telegram_settings.dart';
+import 'telegram/telegram_screen.dart';
 import 'video_player_screen.dart' show PlayerDefaults;
 
 /// 存储位置弹窗中「自定义位置（文件管理器）」条目的哨兵值。
@@ -37,6 +39,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   StorageOption? _dlStorage;
   bool _pickDirAfterGrant = false; // 授权返回后自动打开目录选择器
   Timer? _syncPoll;
+  String _tgBot = '';
 
   static const _autoWatchedKey = 'auto_mark_watched';
   static const _maxHeightKey = 'default_max_height';
@@ -86,8 +89,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     // 下载设置：main 启动时已预读，这里刷新存储位置（SD 卡/授权状态变化）。
     await DownloadSettings.refreshStorage();
     final prefs = await SharedPreferences.getInstance();
+    final tgBot = await TelegramSettings.loadBotUsername();
     if (!mounted) return;
     setState(() {
+      _tgBot = tgBot;
       _autoWatched = prefs.getBool(_autoWatchedKey) ?? false;
       _maxHeight = prefs.getInt(_maxHeightKey) ?? 0;
       _limitOnMobile = DataSaver.limitOnMobile;
@@ -550,6 +555,49 @@ class _SettingsScreenState extends State<SettingsScreen>
         'ffprobe ${mark(t.ffprobe)}';
   }
 
+  Future<void> _editTelegramBot() async {
+    final controller = TextEditingController(text: _tgBot);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('极搜机器人用户名'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '例如 jisou',
+            prefixText: '@',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (name == null || !mounted) return;
+    try {
+      final client = context.read<JavDBClient>();
+      await TelegramSettings.saveBotUsername(client, name);
+      if (!mounted) return;
+      setState(() => _tgBot = name.replaceFirst(RegExp(r'^@'), '').trim());
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已保存机器人用户名')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('保存失败: $e')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final sync = SubtitleSyncService.instance;
@@ -681,6 +729,24 @@ class _SettingsScreenState extends State<SettingsScreen>
             title: const Text('导入网页版 Cookie'),
             subtitle: const Text('解锁清单内容、题材筛选等网页版登录墙页面'),
             onTap: _importWebCookie,
+          ),
+          const _SectionHeader('Telegram'),
+          ListTile(
+            leading: const Icon(Icons.telegram),
+            title: const Text('Telegram 账号'),
+            subtitle: const Text('登录后可浏览已加入频道的媒体，并使用极搜搜索'),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TelegramScreen()),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.smart_toy_outlined),
+            title: const Text('极搜机器人用户名'),
+            subtitle: Text(
+              _tgBot.isEmpty ? '未设置（搜索前需要填写，如 jisou）' : '@$_tgBot',
+            ),
+            onTap: _editTelegramBot,
           ),
           const _SectionHeader('关于'),
           const ListTile(

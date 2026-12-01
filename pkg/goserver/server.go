@@ -25,6 +25,7 @@ import (
 	"videoviewer/pkg/javdb"
 	"videoviewer/pkg/subs"
 	"videoviewer/pkg/subsync"
+	"videoviewer/pkg/telegram"
 )
 
 // Config holds the server configuration.
@@ -122,6 +123,10 @@ type Server struct {
 	asmr *asmr.Client
 	// asmrGay 是第二数据源（asmrgay.com/OpenList 文件站，见 asmrgay_handlers.go）。
 	asmrGay *asmrgay.Client
+
+	// tg 是 Telegram 用户账号接入（见 telegram_handlers.go）；初始化失败时
+	// 为 nil，仅 Telegram 路由返回 503，不影响其他功能。
+	tg TelegramService
 }
 
 // New creates a new Server with the given configuration.
@@ -273,6 +278,16 @@ func New(cfg Config) (*Server, error) {
 	} else {
 		log.Printf("goserver: subtitle sync disabled, storage dir: %v", derr)
 	}
+	if dir, derr := storageDir(); derr == nil {
+		if tgm, terr := telegram.New(dir); terr != nil {
+			log.Printf("goserver: telegram init failed: %v", terr)
+		} else {
+			srv.tg = tgm
+			tgm.AutoStart()
+		}
+	} else {
+		log.Printf("goserver: telegram disabled, storage dir: %v", derr)
+	}
 	return srv, nil
 }
 
@@ -380,6 +395,20 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /api/asmr/search", s.handleAsmrSearchAll)
 	mux.HandleFunc("GET /api/asmr/gay/list", s.handleAsmrGayList)
 	mux.HandleFunc("GET /api/asmr/gay/article", s.handleAsmrGayArticle)
+	// Telegram 用户账号：状态/登录/频道/媒体/极搜 inline 搜索/流式播放。
+	// 仅允许本机访问（会话与 api_hash 等同账号凭证）。
+	mux.HandleFunc("GET /api/telegram/status", loopbackOnly(s.handleTelegramStatus))
+	mux.HandleFunc("POST /api/telegram/config", loopbackOnly(s.handleTelegramConfig))
+	mux.HandleFunc("POST /api/telegram/login/start", loopbackOnly(s.handleTelegramLoginStart))
+	mux.HandleFunc("POST /api/telegram/login/code", loopbackOnly(s.handleTelegramLoginCode))
+	mux.HandleFunc("POST /api/telegram/login/password", loopbackOnly(s.handleTelegramLoginPassword))
+	mux.HandleFunc("POST /api/telegram/session/import", loopbackOnly(s.handleTelegramSessionImport))
+	mux.HandleFunc("POST /api/telegram/logout", loopbackOnly(s.handleTelegramLogout))
+	mux.HandleFunc("GET /api/telegram/channels", loopbackOnly(s.handleTelegramChannels))
+	mux.HandleFunc("GET /api/telegram/channels/{id}/media", loopbackOnly(s.handleTelegramMedia))
+	mux.HandleFunc("GET /api/telegram/search", loopbackOnly(s.handleTelegramSearch))
+	mux.HandleFunc("GET /api/telegram/stream/{token}/{name}", loopbackOnly(s.handleTelegramStream))
+	mux.HandleFunc("GET /api/telegram/thumb/{token}", loopbackOnly(s.handleTelegramThumb))
 
 	// Apply CORS middleware
 	handler := cors(mux)
@@ -424,6 +453,9 @@ func (s *Server) Stop() error {
 	// reads the local relay and should not outlive the server.
 	if s.sync != nil {
 		s.sync.Close()
+	}
+	if s.tg != nil {
+		s.tg.Close()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

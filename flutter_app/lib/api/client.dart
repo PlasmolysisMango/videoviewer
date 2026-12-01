@@ -5,6 +5,7 @@ import '../services/backend_launcher.dart';
 import 'aacg_models.dart';
 import 'asmr_models.dart';
 import 'models.dart';
+import 'telegram_models.dart';
 
 class JavDBClient {
   final String baseUrl;
@@ -1059,7 +1060,8 @@ class JavDBClient {
 
   /// 首屏：分类 + 高频标签（标签即创作者/演员）。
   Future<AsmrHome> asmrHome() async {
-    return AsmrHome.fromJson(await _getJson(Uri.parse('$baseUrl/api/asmr/home')));
+    return AsmrHome.fromJson(
+        await _getJson(Uri.parse('$baseUrl/api/asmr/home')));
   }
 
   /// 标签分页（按作品数降序）；query 非空时按名称搜索。
@@ -1089,7 +1091,8 @@ class JavDBClient {
 
   /// 文章详情：正文 + 已解析的播放源（音频类无源，返回提示文案）。
   Future<AsmrArticleDetail> asmrArticle({int? id, String? slug}) async {
-    final uri = Uri.parse('$baseUrl/api/asmr/article').replace(queryParameters: {
+    final uri =
+        Uri.parse('$baseUrl/api/asmr/article').replace(queryParameters: {
       if (id != null) 'id': id.toString(),
       if (slug != null && slug.isNotEmpty) 'slug': slug,
     });
@@ -1100,7 +1103,8 @@ class JavDBClient {
 
   /// 浏览 OpenList 目录（path 为绝对路径，默认根目录）。
   Future<AsmrFeedPage> asmrGayList({String path = '/', int page = 1}) async {
-    final uri = Uri.parse('$baseUrl/api/asmr/gay/list').replace(queryParameters: {
+    final uri =
+        Uri.parse('$baseUrl/api/asmr/gay/list').replace(queryParameters: {
       'path': path,
       'page': page.toString(),
     });
@@ -1127,4 +1131,128 @@ class JavDBClient {
     });
     return AsmrSearchResult.fromJson(await _getJson(uri));
   }
+
+  // ---- Telegram（用户账号，后端 /api/telegram/*） ----
+
+  Future<Map<String, dynamic>> _postJson(
+      Uri uri, Map<String, dynamic> body) async {
+    final response = await _http.post(
+      uri,
+      headers: _headers,
+      body: jsonEncode(body),
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    final error = jsonDecode(response.body);
+    throw Exception(error['error'] ?? 'Request failed');
+  }
+
+  Future<TelegramStatus> telegramStatus() async {
+    return TelegramStatus.fromJson(
+        await _getJson(Uri.parse('$baseUrl/api/telegram/status')));
+  }
+
+  /// 保存 api_id/api_hash 或机器人用户名（只传需要修改的字段）。
+  Future<TelegramStatus> telegramConfigure({
+    int? apiId,
+    String? apiHash,
+    String? botUsername,
+  }) async {
+    final body = <String, dynamic>{
+      if (apiId != null && apiId > 0) 'api_id': apiId,
+      if (apiHash != null && apiHash.isNotEmpty) 'api_hash': apiHash,
+      if (botUsername != null) 'bot_username': botUsername,
+    };
+    return TelegramStatus.fromJson(
+        await _postJson(Uri.parse('$baseUrl/api/telegram/config'), body));
+  }
+
+  Future<TelegramStatus> telegramLoginStart({
+    required int apiId,
+    required String apiHash,
+    required String phone,
+  }) async {
+    return TelegramStatus.fromJson(await _postJson(
+      Uri.parse('$baseUrl/api/telegram/login/start'),
+      {'api_id': apiId, 'api_hash': apiHash, 'phone': phone},
+    ));
+  }
+
+  Future<TelegramStatus> telegramLoginCode(String code) async {
+    return TelegramStatus.fromJson(await _postJson(
+      Uri.parse('$baseUrl/api/telegram/login/code'),
+      {'code': code},
+    ));
+  }
+
+  Future<TelegramStatus> telegramLoginPassword(String password) async {
+    return TelegramStatus.fromJson(await _postJson(
+      Uri.parse('$baseUrl/api/telegram/login/password'),
+      {'password': password},
+    ));
+  }
+
+  /// 导入 session.json（原始会话字节的 base64）并验证登录。
+  Future<TelegramStatus> telegramImportSession({
+    required int apiId,
+    required String apiHash,
+    required String sessionBase64,
+    String phone = '',
+    String botUsername = '',
+  }) async {
+    return TelegramStatus.fromJson(await _postJson(
+      Uri.parse('$baseUrl/api/telegram/session/import'),
+      {
+        'api_id': apiId,
+        'api_hash': apiHash,
+        'phone': phone,
+        'bot_username': botUsername,
+        'session_base64': sessionBase64,
+      },
+    ));
+  }
+
+  Future<TelegramStatus> telegramLogout() async {
+    return TelegramStatus.fromJson(
+        await _postJson(Uri.parse('$baseUrl/api/telegram/logout'), const {}));
+  }
+
+  Future<List<TelegramChannel>> telegramChannels() async {
+    final data = await _getJson(Uri.parse('$baseUrl/api/telegram/channels'));
+    final raw = data['channels'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(TelegramChannel.fromJson)
+        .toList();
+  }
+
+  Future<TelegramMediaPage> telegramMedia(
+    int channelId, {
+    int offsetId = 0,
+    int limit = 30,
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/telegram/channels/$channelId/media')
+        .replace(queryParameters: {
+      if (offsetId > 0) 'offset_id': offsetId.toString(),
+      'limit': limit.toString(),
+    });
+    return TelegramMediaPage.fromJson(await _getJson(uri));
+  }
+
+  Future<TelegramSearchPage> telegramSearch(
+    String query, {
+    String offset = '',
+  }) async {
+    final uri = Uri.parse('$baseUrl/api/telegram/search').replace(
+      queryParameters: {
+        'q': query,
+        if (offset.isNotEmpty) 'offset': offset,
+      },
+    );
+    return TelegramSearchPage.fromJson(await _getJson(uri));
+  }
+
+  String telegramUrl(String path) => telegramAbsoluteUrl(baseUrl, path);
 }

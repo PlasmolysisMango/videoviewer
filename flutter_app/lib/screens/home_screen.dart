@@ -31,6 +31,7 @@ import 'movie_detail_screen.dart';
 import 'ranking_screen.dart';
 import 'search_screen.dart';
 import 'settings_screen.dart';
+import 'telegram/telegram_screen.dart';
 import 'user_lists_screen.dart';
 import 'watched_screen.dart';
 
@@ -373,8 +374,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 () => const AacgSectionScreen()),
             _buildDrawerItem(context, Icons.hearing, 'ASMR 专区',
                 () => const AsmrSectionScreen()),
-            _buildDrawerItem(context, Icons.blur_off, 'LTX 专区',
-                () => const LtxScreen()),
+            _buildDrawerItem(
+                context, Icons.blur_off, 'LTX 专区', () => const LtxScreen()),
+            _buildDrawerItem(context, Icons.telegram, 'Telegram',
+                () => const TelegramScreen()),
             _buildDrawerItem(context, Icons.download_outlined, '下载',
                 () => const DownloadsScreen()),
             _buildDrawerItem(context, Icons.settings_outlined, '设置',
