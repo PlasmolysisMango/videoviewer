@@ -19,6 +19,7 @@ abstract class PlayerEngine {
   Duration get position;
   Duration get duration;
   bool get isPlaying;
+  bool get isBuffering;
 
   /// 视频宽高比（宽/高）；未知时返回 16/9。
   double get aspectRatio;
@@ -88,6 +89,9 @@ class VideoPlayerEngine implements PlayerEngine {
   bool get isPlaying => _c.value.isPlaying;
 
   @override
+  bool get isBuffering => _c.value.isBuffering;
+
+  @override
   double get aspectRatio {
     // video_player 内置 getter 在 size 未知时返回 1.0（正方形），照它布局
     // 会把非方形视频拉伸变形（切换源/元数据未就绪时可见）；未知时按
@@ -148,6 +152,10 @@ class MediaKitEngine implements PlayerEngine {
         _playing = v;
         onTick?.call();
       }),
+      _player.stream.buffering.listen((v) {
+        _buffering = v;
+        onTick?.call();
+      }),
       _player.stream.videoParams.listen((_) => onTick?.call()),
     ];
     _controller = VideoController(_player);
@@ -168,6 +176,7 @@ class MediaKitEngine implements PlayerEngine {
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   bool _playing = false;
+  bool _buffering = false;
 
   @override
   void Function()? onTick;
@@ -183,6 +192,9 @@ class MediaKitEngine implements PlayerEngine {
 
   @override
   bool get isPlaying => _playing;
+
+  @override
+  bool get isBuffering => _buffering;
 
   @override
   double get aspectRatio {

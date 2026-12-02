@@ -109,6 +109,14 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   int _viewEpoch = 0;
   Timer? _nudgeDebounce;
 
+  // seek 后播放意图守卫：个别直连 HLS（如 ASMRGay）在 seek 缓冲结束后
+  // 会停在暂停态，需用户再点一次播放。seek 前正在播放时开启一个窗口，
+  // 缓冲结束后若仍为暂停则补发 play；用户手动暂停/切换片源立即撤销。
+  DateTime? _resumePlayUntil;
+  DateTime _lastResumeAttempt = DateTime.fromMillisecondsSinceEpoch(0);
+  // 显式播放/暂停或换源会作废尚未完成的 seek 回调，避免其重新开启守卫。
+  int _playIntentEpoch = 0;
+
   void _nudgeView() {
     if (!mounted) return;
     setState(() => _viewEpoch++);
@@ -335,6 +343,7 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   }
 
   Future<void> _initController() async {
+    _cancelResumeAfterSeek();
     setState(() {
       _loading = true;
       _error = null;
@@ -441,9 +450,56 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     }
   }
 
+  void _armResumeAfterSeek(bool wasPlaying) {
+    if (!wasPlaying) return;
+    _resumePlayUntil = DateTime.now().add(const Duration(seconds: 20));
+  }
+
+  void _cancelResumeAfterSeek() {
+    _resumePlayUntil = null;
+    _playIntentEpoch++;
+  }
+
+  /// seek 后缓冲结束仍暂停时补发一次 play（最多每秒一次）。
+  /// 缓冲期间持续续期，避免慢速源在加载完成前窗口先过期。
+  void _maybeResumeAfterSeek(PlayerEngine c) {
+    final until = _resumePlayUntil;
+    if (until == null) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (!mounted ||
+        (lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        _atPlaybackEnd(c)) {
+      _resumePlayUntil = null;
+      return;
+    }
+    if (c.isBuffering) {
+      _resumePlayUntil = DateTime.now().add(const Duration(seconds: 20));
+      return;
+    }
+    if (c.isPlaying) return;
+    final now = DateTime.now();
+    if (now.isAfter(until)) {
+      _resumePlayUntil = null;
+      return;
+    }
+    if (now.difference(_lastResumeAttempt) < const Duration(seconds: 1)) {
+      return;
+    }
+    _lastResumeAttempt = now;
+    unawaited(c.play());
+  }
+
+  bool _atPlaybackEnd(PlayerEngine c) {
+    final d = c.duration;
+    return d > Duration.zero && c.position >= d - const Duration(seconds: 1);
+  }
+
   void _onPlayerTick() {
     final e = _controller;
     if (e == null || !mounted) return;
+    // 守卫放在节流之前：缓冲结束事件可能恰好落在节流窗口内，
+    // 若被丢弃，暂停状态下不会再有后续 tick 触发恢复。
+    _maybeResumeAfterSeek(e);
     // 节流到 ~10Hz：进度条足够平滑，避免高频全页重建。
     final now = DateTime.now();
     if (now.difference(_lastTickAt) < const Duration(milliseconds: 100)) {
@@ -530,6 +586,8 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
   void _togglePlay() {
     final c = _controller;
     if (c == null) return;
+    // 用户显式操作优先于 seek 后的自动恢复。
+    _cancelResumeAfterSeek();
     c.isPlaying ? c.pause() : c.play();
   }
 
@@ -547,14 +605,25 @@ class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
     final clamped = Duration(
       milliseconds: target.inMilliseconds.clamp(0, c.duration.inMilliseconds),
     );
-    c.seek(clamped);
+    final wasPlaying = c.isPlaying;
+    final epoch = _playIntentEpoch;
+    unawaited(c.seek(clamped).then((_) {
+      if (mounted && _controller == c && epoch == _playIntentEpoch) {
+        _armResumeAfterSeek(wasPlaying);
+      }
+    }));
     _scheduleNudge();
   }
 
   Future<void> _seekTo(Duration d) async {
     final c = _controller;
     if (c == null) return;
+    final wasPlaying = c.isPlaying;
+    final epoch = _playIntentEpoch;
     await c.seek(d);
+    if (mounted && _controller == c && epoch == _playIntentEpoch) {
+      _armResumeAfterSeek(wasPlaying);
+    }
     // 字幕 cue 立即对齐跳转后的位置，不等下一个 tick。
     _updateSubtitleRender(d);
     // 点击进度条跳转后立即重建画面层（见 _viewEpoch 注释）。
