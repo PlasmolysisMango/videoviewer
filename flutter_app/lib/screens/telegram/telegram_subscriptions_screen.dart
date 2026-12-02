@@ -4,8 +4,9 @@ import 'package:flutter/services.dart';
 import '../../api/client.dart';
 import '../../api/telegram_models.dart';
 import '../../widgets/common_ui.dart';
+import 'telegram_media_screen.dart';
 
-/// 订阅管理：列出全部已加入频道并开关订阅，展示/调整加入频道配额。
+/// 订阅管理：列出全部已加入频道，可预览内容并开关订阅，展示/调整加入频道配额。
 class TelegramSubscriptionsScreen extends StatefulWidget {
   final JavDBClient client;
 
@@ -358,6 +359,18 @@ class _TelegramSubscriptionsScreenState
     );
   }
 
+  Future<void> _openPreview(TelegramChannel channel) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TelegramMediaScreen(
+          client: widget.client,
+          channel: channel,
+        ),
+      ),
+    );
+  }
+
   Widget _channelTile(BuildContext context, TelegramChannel channel) {
     final subscribed = _subscribed.contains(channel.id);
     final busy = _busy.contains(channel.id);
@@ -371,24 +384,14 @@ class _TelegramSubscriptionsScreenState
       child: Material(
         color: cardColor(context),
         borderRadius: BorderRadius.circular(12),
-        child: SwitchListTile(
+        child: ListTile(
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          value: subscribed,
-          onChanged: busy ? null : (v) => _toggle(channel, v),
-          secondary: busy
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : Icon(
-                  channel.kind == 'channel'
-                      ? Icons.podcasts
-                      : Icons.groups_rounded,
-                  color:
-                      subscribed ? Theme.of(context).colorScheme.primary : hint,
-                ),
+          onTap: () => _openPreview(channel),
+          leading: Icon(
+            channel.kind == 'channel' ? Icons.podcasts : Icons.groups_rounded,
+            color: subscribed ? Theme.of(context).colorScheme.primary : hint,
+          ),
           title: Text(
             channel.displayName,
             maxLines: 1,
@@ -400,6 +403,30 @@ class _TelegramSubscriptionsScreenState
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 12, color: hint),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: '预览频道内容',
+                onPressed: () => _openPreview(channel),
+                icon: const Icon(Icons.visibility_outlined),
+              ),
+              if (busy)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else
+                Switch(
+                  value: subscribed,
+                  onChanged: (v) => _toggle(channel, v),
+                ),
+            ],
           ),
         ),
       ),
