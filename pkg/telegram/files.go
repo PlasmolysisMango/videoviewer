@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"time"
 
@@ -13,10 +14,23 @@ import (
 )
 
 const (
-	chunkSize = 1 << 20 // upload.getFile 单次上限 1MiB
-	tokenTTL  = 2 * time.Hour
-	maxTokens = 1024
+	chunkSize  = 1 << 20 // upload.getFile 单次上限 1MiB
+	chunkAlign = 4 << 10 // offset/limit 的 4 KiB 对齐
+	tokenTTL   = 2 * time.Hour
+	maxTokens  = 1024
 )
+
+// telegramLimit 返回从 offset（4 KiB 对齐）起一次 upload.getFile 可用的最大合法
+// limit。未设置 precise 时 limit 必须是 4 KiB 的 2 的幂、不超过 1 MiB，且请求
+// 不能跨越 1 MiB 边界，否则 Telegram 返回 LIMIT_INVALID。
+func telegramLimit(offset, want int64) int {
+	windowEnd := (offset/chunkSize + 1) * chunkSize
+	limit := int64(chunkAlign)
+	for limit*2 <= windowEnd-offset && limit < want {
+		limit *= 2
+	}
+	return int(limit)
+}
 
 type streamRef struct {
 	cacheKey string // 区分主文件与缩略图，避免同 ID 冲突
@@ -254,50 +268,56 @@ func (f *fileReader) downloadChunk(ctx context.Context, idx int64) ([]byte, erro
 	if remain := f.ref.size - start; remain < size {
 		size = remain
 	}
-	limit := int((size + 4095) / 4096 * 4096)
-	if limit > chunkSize {
-		limit = chunkSize
-	}
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	end := start + size
+	out := make([]byte, 0, size)
+	pos := start
+	refreshed := false
+	// Telegram 按 4 KiB 块返回数据，文件末尾的非对齐分片可能需要多次请求拼满。
+	for pos < end {
+		aligned := pos / chunkAlign * chunkAlign
+		skip := pos - aligned
+		limit := telegramLimit(aligned, end-aligned)
+
 		f.ref.mu.Lock()
 		loc := f.ref.loc
 		f.ref.mu.Unlock()
 		res, err := f.api.UploadGetFile(ctx, &tg.UploadGetFileRequest{
 			Location: loc,
-			Offset:   start,
+			Offset:   aligned,
 			Limit:    limit,
 		})
 		if err != nil {
-			lastErr = err
-			if attempt == 0 && tg.IsFileReferenceExpired(err) && f.ref.refresh != nil {
+			if !refreshed && tg.IsFileReferenceExpired(err) && f.ref.refresh != nil {
 				newLoc, rerr := f.ref.refresh(ctx)
 				if rerr == nil && newLoc != nil {
 					f.ref.mu.Lock()
 					f.ref.loc = newLoc
 					f.ref.mu.Unlock()
+					refreshed = true
 					continue
 				}
 			}
+			log.Printf("telegram: download %s#%d offset %d limit %d: %v", f.ref.cacheKey, idx, aligned, limit, err)
 			return nil, friendlyError(err)
 		}
 		file, ok := res.(*tg.UploadFile)
 		if !ok {
+			log.Printf("telegram: download %s#%d: unexpected %T", f.ref.cacheKey, idx, res)
 			return nil, fmt.Errorf("telegram: upload.getFile 返回了非文件响应")
 		}
 		data := file.Bytes
-		if int64(len(data)) > size {
-			data = data[:size]
+		if int64(len(data)) <= skip {
+			log.Printf("telegram: download %s#%d offset %d limit %d: short chunk %d (skip %d)", f.ref.cacheKey, idx, aligned, limit, len(data), skip)
+			return nil, fmt.Errorf("telegram: 文件分片读取未推进（offset %d）", aligned)
 		}
-		if int64(len(data)) < size {
-			if attempt == 0 {
-				continue
-			}
-			return nil, fmt.Errorf("telegram: 文件分片读取不完整（%d/%d）", len(data), size)
+		data = data[skip:]
+		if remain := end - pos; int64(len(data)) > remain {
+			data = data[:remain]
 		}
-		return data, nil
+		out = append(out, data...)
+		pos += int64(len(data))
 	}
-	return nil, friendlyError(lastErr)
+	return out, nil
 }
 
 func (f *fileReader) prefetch(index int64) {

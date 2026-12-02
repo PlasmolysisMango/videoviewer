@@ -16,6 +16,7 @@ import '../services/image_url.dart';
 import '../services/logger.dart';
 import '../services/subtitle_service.dart';
 import '../widgets/common_ui.dart';
+import '../widgets/image_viewer.dart';
 import '../widgets/subtitle_picker.dart';
 import 'genre_screen.dart';
 import 'hls_player.dart';
@@ -202,8 +203,7 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     try {
       AppLogger.info('Loading movie: ${widget.movieId}');
       // 磁链改为详情页按需加载（展开磁链区时才请求）。
-      final result =
-          await _client.getMovie(widget.movieId, withMagnets: false);
+      final result = await _client.getMovie(widget.movieId, withMagnets: false);
       unawaited(DataCache.instance.write('movie.${widget.movieId}', result));
       if (!mounted) return;
       setState(() => _applyMovieData(result));
@@ -349,12 +349,8 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
                   Text('${_magnets.length} 条',
                       style: TextStyle(fontSize: 12, color: hint)),
                 const Spacer(),
-                Icon(
-                    _magnetsExpanded
-                        ? Icons.expand_less
-                        : Icons.expand_more,
-                    size: 20,
-                    color: hint),
+                Icon(_magnetsExpanded ? Icons.expand_less : Icons.expand_more,
+                    size: 20, color: hint),
               ],
             ),
           ),
@@ -1308,7 +1304,11 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => _ImageViewerScreen(urls: urls, initial: initial),
+        builder: (_) => ImageViewerScreen(
+          urls: urls,
+          initial: initial,
+          resolveUrl: resolveImageUrl,
+        ),
       ),
     );
   }
@@ -1828,53 +1828,6 @@ class _MovieDetailScreenState extends State<MovieDetailScreen> {
               child: SelectableText(value,
                   style: const TextStyle(fontWeight: FontWeight.w500))),
         ],
-      ),
-    );
-  }
-}
-
-/// 全屏图片查看器：黑底 PageView 翻页，双指缩放拖动查看细节。
-class _ImageViewerScreen extends StatefulWidget {
-  final List<String> urls;
-  final int initial;
-
-  const _ImageViewerScreen({required this.urls, required this.initial});
-
-  @override
-  State<_ImageViewerScreen> createState() => _ImageViewerScreenState();
-}
-
-class _ImageViewerScreenState extends State<_ImageViewerScreen> {
-  late int _page = widget.initial;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text('${_page + 1} / ${widget.urls.length}'),
-      ),
-      body: PageView.builder(
-        itemCount: widget.urls.length,
-        controller: PageController(initialPage: widget.initial),
-        onPageChanged: (i) => setState(() => _page = i),
-        itemBuilder: (context, i) {
-          return InteractiveViewer(
-            maxScale: 5,
-            child: Center(
-              child: CachedNetworkImage(
-                imageUrl: resolveImageUrl(widget.urls[i]),
-                fit: BoxFit.contain,
-                placeholder: (_, __) => const Center(
-                    child: CircularProgressIndicator(strokeWidth: 2)),
-                errorWidget: (_, __, ___) => const Icon(Icons.broken_image,
-                    size: 80, color: Colors.white38),
-              ),
-            ),
-          );
-        },
       ),
     );
   }

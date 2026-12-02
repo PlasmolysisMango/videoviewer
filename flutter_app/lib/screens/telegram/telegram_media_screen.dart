@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -5,9 +7,10 @@ import 'package:intl/intl.dart';
 import '../../api/client.dart';
 import '../../api/telegram_models.dart';
 import '../../widgets/common_ui.dart';
+import '../../widgets/image_viewer.dart';
 import 'telegram_player.dart';
 
-/// 频道媒体分页列表；视频/音频点击播放，图片点击预览。
+/// 频道媒体分页列表；顶部频道内搜索，触底热加载，视频/音频点击播放。
 class TelegramMediaScreen extends StatefulWidget {
   final JavDBClient client;
   final TelegramChannel channel;
@@ -25,34 +28,68 @@ class TelegramMediaScreen extends StatefulWidget {
 class _TelegramMediaScreenState extends State<TelegramMediaScreen> {
   static final _dateFormat = DateFormat('yyyy-MM-dd');
 
+  final _scrollController = ScrollController();
+  final _searchController = TextEditingController();
+  Timer? _searchTimer;
+
   List<TelegramMedia> _items = const [];
   int _next = 0;
+  int _requestSeq = 0;
   bool _loading = true;
   bool _loadingMore = false;
+  String _query = '';
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _scrollController.addListener(_onScroll);
     _load();
   }
 
+  @override
+  void dispose() {
+    _searchTimer?.cancel();
+    _scrollController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scrollController.hasClients) return;
+    if (_scrollController.position.extentAfter < 800) {
+      _loadMore();
+    }
+  }
+
   Future<void> _load() async {
+    final seq = ++_requestSeq;
+    final query = _query;
     setState(() {
       _loading = _items.isEmpty;
+      _loadingMore = false;
       _error = null;
     });
     try {
-      final page =
-          await widget.client.telegramMedia(widget.channel.id, limit: 30);
-      if (!mounted) return;
+      final page = await widget.client.telegramMedia(
+        widget.channel.id,
+        limit: 30,
+        query: query,
+      );
+      if (!mounted || seq != _requestSeq || query != _query) return;
       setState(() {
         _items = page.items;
         _next = page.nextOffsetId;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _requestSeq || query != _query) return;
+      if (_items.isNotEmpty) {
+        setState(() => _loading = false);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('刷新失败: $e')));
+        return;
+      }
       setState(() {
         _error = e.toString();
         _loading = false;
@@ -61,15 +98,22 @@ class _TelegramMediaScreenState extends State<TelegramMediaScreen> {
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore || _next <= 0) return;
+    if (_loadingMore || _loading || _next <= 0) return;
+    final seq = _requestSeq;
+    final query = _query;
     setState(() => _loadingMore = true);
     try {
       final page = await widget.client.telegramMedia(
         widget.channel.id,
         offsetId: _next,
         limit: 30,
+        query: query,
       );
       if (!mounted) return;
+      if (seq != _requestSeq || query != _query) {
+        setState(() => _loadingMore = false);
+        return;
+      }
       final seen = _items.map((m) => m.messageId).toSet();
       setState(() {
         _items = [
@@ -82,10 +126,35 @@ class _TelegramMediaScreenState extends State<TelegramMediaScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+      if (seq != _requestSeq || query != _query) {
+        setState(() => _loadingMore = false);
+        return;
+      }
       setState(() => _loadingMore = false);
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('加载失败: $e')));
     }
+  }
+
+  void _onSearchChanged(String value) {
+    _searchTimer?.cancel();
+    _searchTimer = Timer(const Duration(milliseconds: 400), () {
+      _applyQuery(value.trim());
+    });
+  }
+
+  void _applyQuery(String query) {
+    _searchTimer?.cancel();
+    if (!mounted || query == _query) return;
+    setState(() {
+      _query = query;
+      _items = const [];
+      _next = 0;
+      _loading = true;
+      _loadingMore = false;
+      _error = null;
+    });
+    _load();
   }
 
   void _open(TelegramMedia media) {
@@ -105,34 +174,23 @@ class _TelegramMediaScreenState extends State<TelegramMediaScreen> {
   }
 
   void _preview(TelegramMedia media) {
-    final path = media.streamUrl.isNotEmpty ? media.streamUrl : media.thumbUrl;
-    if (path.isEmpty) return;
-    showDialog(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(12),
-        child: Stack(
-          children: [
-            InteractiveViewer(
-              child: CachedNetworkImage(
-                imageUrl: widget.client.telegramUrl(path),
-                fit: BoxFit.contain,
-                placeholder: (_, __) =>
-                    const Center(child: CircularProgressIndicator()),
-                errorWidget: (_, __, ___) =>
-                    const Center(child: Icon(Icons.broken_image)),
-              ),
-            ),
-            Positioned(
-              top: 4,
-              right: 4,
-              child: IconButton(
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => Navigator.pop(ctx),
-              ),
-            ),
-          ],
+    final photos = _items
+        .where((m) =>
+            m.kind == 'photo' &&
+            (m.streamUrl.isNotEmpty || m.thumbUrl.isNotEmpty))
+        .toList();
+    final urls = photos
+        .map((m) => m.streamUrl.isNotEmpty ? m.streamUrl : m.thumbUrl)
+        .toList();
+    if (urls.isEmpty) return;
+    final index = photos.indexWhere((m) => m.messageId == media.messageId);
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ImageViewerScreen(
+          urls: urls,
+          initial: index < 0 ? 0 : index,
+          resolveUrl: widget.client.telegramUrl,
         ),
       ),
     );
@@ -151,6 +209,44 @@ class _TelegramMediaScreenState extends State<TelegramMediaScreen> {
             icon: const Icon(Icons.refresh),
           ),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(56),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: TextField(
+              controller: _searchController,
+              textInputAction: TextInputAction.search,
+              onChanged: _onSearchChanged,
+              onSubmitted: (v) => _applyQuery(v.trim()),
+              decoration: InputDecoration(
+                hintText: '频道内搜索',
+                prefixIcon: const Icon(Icons.search, size: 20),
+                suffixIcon: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _searchController,
+                  builder: (_, value, __) {
+                    if (value.text.isEmpty) return const SizedBox.shrink();
+                    return IconButton(
+                      tooltip: '清除',
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () {
+                        _searchTimer?.cancel();
+                        _searchController.clear();
+                        _applyQuery('');
+                      },
+                    );
+                  },
+                ),
+                isDense: true,
+                filled: true,
+                fillColor: cardColor(context),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
       body: _buildBody(context),
     );
@@ -163,41 +259,37 @@ class _TelegramMediaScreenState extends State<TelegramMediaScreen> {
       return RefreshIndicator(
         onRefresh: _load,
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           children: [
             const SizedBox(height: 120),
             Center(
-              child: Text('该频道暂无媒体',
-                  style: TextStyle(color: Theme.of(context).hintColor)),
+              child: Text(
+                _query.isEmpty ? '该频道暂无媒体' : '没有找到与「$_query」相关的媒体',
+                style: TextStyle(color: Theme.of(context).hintColor),
+              ),
             ),
           ],
         ),
       );
     }
-    final showMore = _next > 0;
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.separated(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-        itemCount: _items.length + (showMore ? 1 : 0),
+        itemCount: _items.length + (_loadingMore ? 1 : 0),
         separatorBuilder: (_, __) => const SizedBox(height: 8),
         itemBuilder: (context, index) {
           if (index >= _items.length) {
-            return Padding(
-              padding: const EdgeInsets.only(top: 4),
+            return const Padding(
+              padding: EdgeInsets.all(12),
               child: Center(
-                child: _loadingMore
-                    ? const Padding(
-                        padding: EdgeInsets.all(12),
-                        child: SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                      )
-                    : TextButton(
-                        onPressed: _loadMore,
-                        child: const Text('加载更多'),
-                      ),
+                child: SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
               ),
             );
           }

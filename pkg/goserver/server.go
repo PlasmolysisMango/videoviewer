@@ -127,6 +127,9 @@ type Server struct {
 	// tg 是 Telegram 用户账号接入（见 telegram_handlers.go）；初始化失败时
 	// 为 nil，仅 Telegram 路由返回 503，不影响其他功能。
 	tg TelegramService
+	// tgJoin 是加入频道的本地风控闸门（60s 冷却 + 每日上限 + flood 阻断）。
+	tgJoin   *telegramJoinGate
+	tgGateMu sync.Mutex
 }
 
 // New creates a new Server with the given configuration.
@@ -257,6 +260,7 @@ func New(cfg Config) (*Server, error) {
 	srv.dl = newDownloadManager(srv)
 	srv.prewarm = newPrewarmScheduler(srv)
 	srv.syncToken = newInternalSyncToken()
+	srv.tgJoin = newTelegramJoinGate()
 	if dir, derr := storageDir(); derr == nil {
 		base := filepath.Join(dir, "subsync")
 		settingsPath := filepath.Join(base, "settings.json")
@@ -406,7 +410,14 @@ func (s *Server) Start() error {
 	mux.HandleFunc("POST /api/telegram/logout", loopbackOnly(s.handleTelegramLogout))
 	mux.HandleFunc("GET /api/telegram/channels", loopbackOnly(s.handleTelegramChannels))
 	mux.HandleFunc("GET /api/telegram/channels/{id}/media", loopbackOnly(s.handleTelegramMedia))
+	mux.HandleFunc("POST /api/telegram/channels/{id}/join", loopbackOnly(s.handleTelegramJoin))
 	mux.HandleFunc("GET /api/telegram/search", loopbackOnly(s.handleTelegramSearch))
+	mux.HandleFunc("GET /api/telegram/link", loopbackOnly(s.handleTelegramLink))
+	mux.HandleFunc("GET /api/telegram/subscriptions", loopbackOnly(s.handleTelegramSubscriptions))
+	mux.HandleFunc("POST /api/telegram/subscriptions", loopbackOnly(s.handleTelegramSubscribe))
+	mux.HandleFunc("DELETE /api/telegram/subscriptions/{id}", loopbackOnly(s.handleTelegramUnsubscribe))
+	mux.HandleFunc("GET /api/telegram/join/quota", loopbackOnly(s.handleTelegramJoinQuota))
+	mux.HandleFunc("POST /api/telegram/join/config", loopbackOnly(s.handleTelegramJoinConfig))
 	mux.HandleFunc("GET /api/telegram/stream/{token}/{name}", loopbackOnly(s.handleTelegramStream))
 	mux.HandleFunc("GET /api/telegram/thumb/{token}", loopbackOnly(s.handleTelegramThumb))
 

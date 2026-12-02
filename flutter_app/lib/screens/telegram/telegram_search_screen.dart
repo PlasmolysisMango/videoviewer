@@ -5,13 +5,19 @@ import 'package:flutter/services.dart';
 import '../../api/client.dart';
 import '../../api/telegram_models.dart';
 import '../../widgets/common_ui.dart';
+import 'telegram_link_screen.dart';
 import 'telegram_player.dart';
 
-/// 极搜（Telegram inline 机器人）搜索结果；媒体直接播放，链接可复制。
+/// 极搜（Telegram inline 机器人）搜索结果；媒体直接播放，链接进入详情。
 class TelegramSearchScreen extends StatefulWidget {
   final JavDBClient client;
+  final String initialQuery;
 
-  const TelegramSearchScreen({super.key, required this.client});
+  const TelegramSearchScreen({
+    super.key,
+    required this.client,
+    this.initialQuery = '',
+  });
 
   @override
   State<TelegramSearchScreen> createState() => _TelegramSearchScreenState();
@@ -28,15 +34,57 @@ class _TelegramSearchScreenState extends State<TelegramSearchScreen> {
   int _seq = 0;
 
   @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialQuery.trim();
+    if (initial.isNotEmpty) {
+      _controller.text = initial;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _search();
+      });
+    }
+  }
+
+  @override
   void dispose() {
     _controller.dispose();
     super.dispose();
   }
 
+  /// t.me / tg:// / @用户名 视为链接，直接进详情页，不做 inline 搜索。
+  bool _looksLikeTelegramLink(String value) {
+    final lower = value.toLowerCase();
+    if (lower.startsWith('tg://') || lower.startsWith('@')) return true;
+    if (lower.contains('t.me/') ||
+        lower.startsWith('telegram.me/') ||
+        lower.startsWith('telegram.dog/')) {
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _openLink(String url) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TelegramLinkScreen(client: widget.client, url: url),
+      ),
+    );
+  }
+
   Future<void> _search({bool more = false}) async {
+    if (more) {
+      if (_loadingMore) return;
+    } else {
+      if (_loading) return;
+    }
     if (!more) {
       final query = _controller.text.trim();
       if (query.isEmpty) return;
+      if (_looksLikeTelegramLink(query)) {
+        await _openLink(query);
+        return;
+      }
       _query = query;
     }
     if (_query.isEmpty) return;
@@ -92,6 +140,11 @@ class _TelegramSearchScreenState extends State<TelegramSearchScreen> {
       return;
     }
     if (result.url.isEmpty) return;
+    _openLink(result.url);
+  }
+
+  void _copyLink(TelegramSearchResult result) {
+    if (result.url.isEmpty) return;
     Clipboard.setData(ClipboardData(text: result.url));
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('链接已复制')));
@@ -128,7 +181,8 @@ class _TelegramSearchScreenState extends State<TelegramSearchScreen> {
         child: Padding(
           padding: const EdgeInsets.all(32),
           child: Text(
-            '输入关键词，通过 Telegram 极搜机器人搜索。\n结果中的媒体可直接播放，链接结果点击复制。',
+            '输入关键词，通过 Telegram 极搜机器人搜索；也可直接粘贴 t.me 链接。\n'
+            '结果中的媒体可直接播放，链接点击进入详情，长按复制。',
             textAlign: TextAlign.center,
             style: TextStyle(color: Theme.of(context).hintColor),
           ),
@@ -201,6 +255,7 @@ class _TelegramSearchScreenState extends State<TelegramSearchScreen> {
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: () => _open(result),
+        onLongPress: result.url.isEmpty ? null : () => _copyLink(result),
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Row(
@@ -259,7 +314,7 @@ class _TelegramSearchScreenState extends State<TelegramSearchScreen> {
               Icon(
                 result.playable
                     ? Icons.play_circle_fill_rounded
-                    : Icons.copy_rounded,
+                    : Icons.open_in_new,
                 color: result.playable
                     ? Theme.of(context).colorScheme.primary
                     : hint,

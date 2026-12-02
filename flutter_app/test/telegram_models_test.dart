@@ -96,6 +96,120 @@ void main() {
     });
   });
 
+  group('TelegramLinkDetail', () {
+    test('parses post with media', () {
+      final detail = TelegramLinkDetail.fromJson({
+        'kind': 'post',
+        'url': 'https://t.me/demo/871',
+        'channel': {
+          'id': 2337,
+          'title': 'demo',
+          'username': 'demo',
+          'kind': 'channel',
+          'joined': false,
+        },
+        'post': {
+          'message_id': 871,
+          'date': 1733218242,
+          'caption': 'hello',
+          'media': {
+            'message_id': 871,
+            'kind': 'photo',
+            'stream_url': '/api/telegram/stream/tok/a.jpg',
+            'thumb_url': '/api/telegram/thumb/tok',
+          },
+        },
+      });
+      expect(detail.isPost, isTrue);
+      expect(detail.channel?.username, 'demo');
+      expect(detail.channel?.joined, isFalse);
+      expect(detail.post?.caption, 'hello');
+      expect(detail.post?.media?.playable, isTrue);
+    });
+
+    test('parses channel preview error and invite message', () {
+      final detail = TelegramLinkDetail.fromJson({
+        'kind': 'channel',
+        'url': 'https://t.me/demo',
+        'channel': {'id': 1, 'title': 'demo', 'joined': true},
+        'preview_error': '需要先加入频道',
+        'preview': [
+          {'message_id': 2, 'kind': 'video'}
+        ],
+      });
+      expect(detail.isChannel, isTrue);
+      expect(detail.previewError, '需要先加入频道');
+      expect(detail.preview, hasLength(1));
+
+      final invite = TelegramLinkDetail.fromJson({
+        'kind': 'invite',
+        'url': 'https://t.me/+abc',
+        'message': '请复制到 Telegram 打开',
+      });
+      expect(invite.isInvite, isTrue);
+      expect(invite.channel, isNull);
+      expect(invite.message, contains('复制'));
+    });
+  });
+
+  group('subscriptions and quota', () {
+    test('parses subscription list with degraded state', () {
+      final result = TelegramSubscriptionsResult.fromJson({
+        'subscriptions': [
+          {
+            'id': 42,
+            'title': 'chan',
+            'username': 'chan',
+            'kind': 'supergroup',
+            'added_at': 100,
+            'joined': true,
+          }
+        ],
+        'degraded': true,
+        'error': 'offline',
+      });
+      expect(result.degraded, isTrue);
+      expect(result.error, 'offline');
+      final sub = result.subscriptions.single;
+      expect(sub.id, 42);
+      expect(sub.joined, isTrue);
+      expect(sub.channel.subscribed, isTrue);
+      expect(sub.channel.kindLabel, '超级群组');
+    });
+
+    test('parses join result and quota', () {
+      final result = TelegramJoinResult.fromJson({
+        'channel': {'id': 7, 'title': 'joined', 'joined': true},
+        'quota': {
+          'daily_limit': 10,
+          'used_today': 1,
+          'remaining': 9,
+          'cooldown_seconds': 50,
+          'can_join': false,
+          'retry_after_seconds': 50,
+        },
+        'subscription': {'id': 7, 'title': 'joined', 'joined': true},
+      });
+      expect(result.channel?.joined, isTrue);
+      expect(result.subscription?.id, 7);
+      expect(result.quota?.cooldownSeconds, 50);
+      expect(result.quota?.canJoin, isFalse);
+      expect(result.subscriptionError, isEmpty);
+    });
+
+    test('structured API exception exposes rate limit', () {
+      final err = TelegramApiException(
+        statusCode: 429,
+        code: 'join_cooldown',
+        message: '至少间隔 60 秒',
+        retryAfterSeconds: 50,
+      );
+      expect(err.isRateLimited, isTrue);
+      expect(err.isJoinQuota, isTrue);
+      expect(err.toString(), '至少间隔 60 秒');
+    });
+  });
+
   group('helpers', () {
     test('telegramAbsoluteUrl', () {
       expect(telegramAbsoluteUrl('http://127.0.0.1:18888', '/x'),

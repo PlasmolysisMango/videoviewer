@@ -16,6 +16,14 @@ var (
 	ErrBotMissing    = errors.New("telegram: 尚未在设置中填写机器人用户名")
 	ErrTokenNotFound = errors.New("telegram: 播放地址已失效，请重新打开")
 	ErrNoMedia       = errors.New("telegram: 该内容没有可播放的媒体")
+
+	ErrLinkInvalid      = errors.New("telegram: 链接格式不正确")
+	ErrChannelNotFound  = errors.New("telegram: 找不到该频道")
+	ErrChannelPrivate   = errors.New("telegram: 频道不存在或当前账号无权访问")
+	ErrChannelNotJoined = errors.New("telegram: 尚未加入该频道")
+	ErrPostNotFound     = errors.New("telegram: 找不到该帖子")
+	ErrJoinApproval     = errors.New("telegram: 该频道需要管理员审批，加入申请已发送")
+	ErrJoinLimit        = errors.New("telegram: 账号加入的频道已达上限")
 )
 
 // FloodWaitError 表示 Telegram 要求等待一段时间（风控）。

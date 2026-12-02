@@ -1134,23 +1134,47 @@ class JavDBClient {
 
   // ---- Telegram（用户账号，后端 /api/telegram/*） ----
 
-  Future<Map<String, dynamic>> _postJson(
-      Uri uri, Map<String, dynamic> body) async {
-    final response = await _http.post(
-      uri,
-      headers: _headers,
-      body: jsonEncode(body),
-    );
+  /// Telegram 请求统一入口：非 200 时解析后端 error/code/retry_after_seconds。
+  Future<Map<String, dynamic>> _telegramSend(
+    String method,
+    Uri uri, {
+    Map<String, dynamic>? body,
+  }) async {
+    final response = switch (method) {
+      'GET' => await _http.get(uri, headers: _headers),
+      'POST' => await _http.post(
+          uri,
+          headers: _headers,
+          body: jsonEncode(body ?? const <String, dynamic>{}),
+        ),
+      'DELETE' => await _http.delete(uri, headers: _headers),
+      _ => throw ArgumentError.value(method, 'method'),
+    };
     if (response.statusCode == 200) {
       return jsonDecode(response.body) as Map<String, dynamic>;
     }
-    final error = jsonDecode(response.body);
-    throw Exception(error['error'] ?? 'Request failed');
+    var message = 'Request failed';
+    var code = '';
+    var retryAfter = 0;
+    try {
+      final error = jsonDecode(response.body);
+      if (error is Map<String, dynamic>) {
+        message = error['error'] as String? ?? message;
+        code = error['code'] as String? ?? '';
+        retryAfter = (error['retry_after_seconds'] as num?)?.toInt() ?? 0;
+      }
+    } catch (_) {}
+    throw TelegramApiException(
+      statusCode: response.statusCode,
+      code: code,
+      message: message,
+      retryAfterSeconds: retryAfter,
+    );
   }
 
   Future<TelegramStatus> telegramStatus() async {
     return TelegramStatus.fromJson(
-        await _getJson(Uri.parse('$baseUrl/api/telegram/status')));
+        await _telegramSend('GET', Uri.parse('$baseUrl/api/telegram/status')));
   }
 
   /// 保存 api_id/api_hash 或机器人用户名（只传需要修改的字段）。
@@ -1164,8 +1188,9 @@ class JavDBClient {
       if (apiHash != null && apiHash.isNotEmpty) 'api_hash': apiHash,
       if (botUsername != null) 'bot_username': botUsername,
     };
-    return TelegramStatus.fromJson(
-        await _postJson(Uri.parse('$baseUrl/api/telegram/config'), body));
+    return TelegramStatus.fromJson(await _telegramSend(
+        'POST', Uri.parse('$baseUrl/api/telegram/config'),
+        body: body));
   }
 
   Future<TelegramStatus> telegramLoginStart({
@@ -1173,23 +1198,26 @@ class JavDBClient {
     required String apiHash,
     required String phone,
   }) async {
-    return TelegramStatus.fromJson(await _postJson(
+    return TelegramStatus.fromJson(await _telegramSend(
+      'POST',
       Uri.parse('$baseUrl/api/telegram/login/start'),
-      {'api_id': apiId, 'api_hash': apiHash, 'phone': phone},
+      body: {'api_id': apiId, 'api_hash': apiHash, 'phone': phone},
     ));
   }
 
   Future<TelegramStatus> telegramLoginCode(String code) async {
-    return TelegramStatus.fromJson(await _postJson(
+    return TelegramStatus.fromJson(await _telegramSend(
+      'POST',
       Uri.parse('$baseUrl/api/telegram/login/code'),
-      {'code': code},
+      body: {'code': code},
     ));
   }
 
   Future<TelegramStatus> telegramLoginPassword(String password) async {
-    return TelegramStatus.fromJson(await _postJson(
+    return TelegramStatus.fromJson(await _telegramSend(
+      'POST',
       Uri.parse('$baseUrl/api/telegram/login/password'),
-      {'password': password},
+      body: {'password': password},
     ));
   }
 
@@ -1201,9 +1229,10 @@ class JavDBClient {
     String phone = '',
     String botUsername = '',
   }) async {
-    return TelegramStatus.fromJson(await _postJson(
+    return TelegramStatus.fromJson(await _telegramSend(
+      'POST',
       Uri.parse('$baseUrl/api/telegram/session/import'),
-      {
+      body: {
         'api_id': apiId,
         'api_hash': apiHash,
         'phone': phone,
@@ -1215,11 +1244,12 @@ class JavDBClient {
 
   Future<TelegramStatus> telegramLogout() async {
     return TelegramStatus.fromJson(
-        await _postJson(Uri.parse('$baseUrl/api/telegram/logout'), const {}));
+        await _telegramSend('POST', Uri.parse('$baseUrl/api/telegram/logout')));
   }
 
   Future<List<TelegramChannel>> telegramChannels() async {
-    final data = await _getJson(Uri.parse('$baseUrl/api/telegram/channels'));
+    final data =
+        await _telegramSend('GET', Uri.parse('$baseUrl/api/telegram/channels'));
     final raw = data['channels'];
     if (raw is! List) return const [];
     return raw
@@ -1232,13 +1262,26 @@ class JavDBClient {
     int channelId, {
     int offsetId = 0,
     int limit = 30,
+    String query = '',
   }) async {
     final uri = Uri.parse('$baseUrl/api/telegram/channels/$channelId/media')
         .replace(queryParameters: {
       if (offsetId > 0) 'offset_id': offsetId.toString(),
+      if (query.trim().isNotEmpty) 'q': query.trim(),
       'limit': limit.toString(),
     });
-    return TelegramMediaPage.fromJson(await _getJson(uri));
+    return TelegramMediaPage.fromJson(await _telegramSend('GET', uri));
+  }
+
+  /// 频道内媒体搜索；q 为空时等同普通分页。
+  Future<TelegramMediaPage> telegramMediaSearch(
+    int channelId,
+    String query, {
+    int offsetId = 0,
+    int limit = 30,
+  }) {
+    return telegramMedia(channelId,
+        offsetId: offsetId, limit: limit, query: query);
   }
 
   Future<TelegramSearchPage> telegramSearch(
@@ -1251,7 +1294,65 @@ class JavDBClient {
         if (offset.isNotEmpty) 'offset': offset,
       },
     );
-    return TelegramSearchPage.fromJson(await _getJson(uri));
+    return TelegramSearchPage.fromJson(await _telegramSend('GET', uri));
+  }
+
+  Future<TelegramLinkDetail> telegramResolveLink(String url) async {
+    final uri = Uri.parse('$baseUrl/api/telegram/link')
+        .replace(queryParameters: {'url': url});
+    return TelegramLinkDetail.fromJson(await _telegramSend('GET', uri));
+  }
+
+  Future<TelegramSubscriptionsResult> telegramSubscriptions() async {
+    return TelegramSubscriptionsResult.fromJson(await _telegramSend(
+        'GET', Uri.parse('$baseUrl/api/telegram/subscriptions')));
+  }
+
+  Future<TelegramSubscription> telegramSubscribe({
+    required int channelId,
+    String username = '',
+  }) async {
+    return TelegramSubscription.fromJson(await _telegramSend(
+      'POST',
+      Uri.parse('$baseUrl/api/telegram/subscriptions'),
+      body: {
+        'channel_id': channelId,
+        if (username.isNotEmpty) 'username': username,
+      },
+    ));
+  }
+
+  Future<void> telegramUnsubscribe(int channelId) async {
+    await _telegramSend(
+        'DELETE', Uri.parse('$baseUrl/api/telegram/subscriptions/$channelId'));
+  }
+
+  Future<TelegramJoinResult> telegramJoinChannel(
+    int channelId, {
+    bool confirm = false,
+    String username = '',
+  }) async {
+    return TelegramJoinResult.fromJson(await _telegramSend(
+      'POST',
+      Uri.parse('$baseUrl/api/telegram/channels/$channelId/join'),
+      body: {
+        'confirm': confirm,
+        if (username.isNotEmpty) 'username': username,
+      },
+    ));
+  }
+
+  Future<TelegramJoinQuota> telegramJoinQuota() async {
+    return TelegramJoinQuota.fromJson(await _telegramSend(
+        'GET', Uri.parse('$baseUrl/api/telegram/join/quota')));
+  }
+
+  Future<TelegramJoinQuota> telegramSetJoinLimit(int dailyLimit) async {
+    return TelegramJoinQuota.fromJson(await _telegramSend(
+      'POST',
+      Uri.parse('$baseUrl/api/telegram/join/config'),
+      body: {'daily_limit': dailyLimit},
+    ));
   }
 
   String telegramUrl(String path) => telegramAbsoluteUrl(baseUrl, path);

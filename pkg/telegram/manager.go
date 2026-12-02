@@ -16,6 +16,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/dcs"
 	"github.com/gotd/td/tg"
 	"golang.org/x/sync/singleflight"
 )
@@ -31,6 +32,8 @@ type Config struct {
 	APIHash     string `json:"api_hash"`
 	Phone       string `json:"phone,omitempty"`
 	BotUsername string `json:"bot_username,omitempty"`
+	// Proxy 是连接 Telegram DC 的 HTTP/SOCKS5 代理；仅保存在 0600 配置文件中。
+	Proxy string `json:"proxy,omitempty"`
 }
 
 // UserInfo 是账号摘要，不包含手机号与 api_hash。
@@ -43,13 +46,14 @@ type UserInfo struct {
 
 // Status 返回给前端的状态。
 type Status struct {
-	Configured  bool      `json:"configured"`
-	LoggedIn    bool      `json:"logged_in"`
-	Running     bool      `json:"running"`
-	Stage       string    `json:"stage,omitempty"`
-	User        *UserInfo `json:"user,omitempty"`
-	BotUsername string    `json:"bot_username,omitempty"`
-	Error       string    `json:"error,omitempty"`
+	Configured      bool      `json:"configured"`
+	LoggedIn        bool      `json:"logged_in"`
+	Running         bool      `json:"running"`
+	Stage           string    `json:"stage,omitempty"`
+	User            *UserInfo `json:"user,omitempty"`
+	BotUsername     string    `json:"bot_username,omitempty"`
+	ProxyConfigured bool      `json:"proxy_configured,omitempty"`
+	Error           string    `json:"error,omitempty"`
 }
 
 // Channel 是已加入频道/超级群组的摘要。
@@ -115,6 +119,9 @@ type Manager struct {
 	channelOrder []int64
 	channelsAt   time.Time
 
+	mediaMu    sync.Mutex
+	mediaPages map[mediaPageKey]mediaPageEntry
+
 	tokens *tokenStore
 	chunks *chunkCache
 	sf     singleflight.Group
@@ -123,6 +130,9 @@ type Manager struct {
 	inline   map[string]inlineEntry
 	bot      *tg.User
 	botAt    time.Time
+
+	peerMu sync.Mutex
+	peers  map[string]peerEntry
 }
 
 // New 创建管理器；配置损坏时不阻塞启动，仅记录日志。
@@ -131,10 +141,12 @@ func New(baseDir string) (*Manager, error) {
 		return nil, fmt.Errorf("telegram: data dir required")
 	}
 	m := &Manager{
-		baseDir: baseDir,
-		tokens:  newTokenStore(),
-		chunks:  newChunkCache(defaultChunkCache),
-		inline:  make(map[string]inlineEntry),
+		baseDir:    baseDir,
+		tokens:     newTokenStore(),
+		chunks:     newChunkCache(defaultChunkCache),
+		inline:     make(map[string]inlineEntry),
+		peers:      make(map[string]peerEntry),
+		mediaPages: make(map[mediaPageKey]mediaPageEntry),
 	}
 	cfg, err := loadConfig(m.configPath())
 	if err != nil {
@@ -254,11 +266,19 @@ func (m *Manager) startClient(ctx context.Context, cfg Config) error {
 		return err
 	}
 	waiter := floodwait.NewSimpleWaiter().WithMaxRetries(1).WithMaxWait(20 * time.Second)
-	c := telegram.NewClient(cfg.APIID, cfg.APIHash, telegram.Options{
+	opts := telegram.Options{
 		SessionStorage: &session.FileStorage{Path: m.sessionPath()},
 		NoUpdates:      true,
 		Middlewares:    []telegram.Middleware{waiter},
-	})
+	}
+	if strings.TrimSpace(cfg.Proxy) != "" {
+		dial, err := proxyDialFunc(cfg.Proxy)
+		if err != nil {
+			return err
+		}
+		opts.Resolver = dcs.Plain(dcs.PlainOptions{Dial: dial})
+	}
+	c := telegram.NewClient(cfg.APIID, cfg.APIHash, opts)
 	runCtx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
 	done := make(chan struct{})
@@ -398,11 +418,12 @@ func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st := Status{
-		Configured:  m.cfg.APIID > 0 && m.cfg.APIHash != "",
-		LoggedIn:    m.auth,
-		Running:     m.running,
-		Stage:       m.stage,
-		BotUsername: m.cfg.BotUsername,
+		Configured:      m.cfg.APIID > 0 && m.cfg.APIHash != "",
+		LoggedIn:        m.auth,
+		Running:         m.running,
+		Stage:           m.stage,
+		BotUsername:     m.cfg.BotUsername,
+		ProxyConfigured: strings.TrimSpace(m.cfg.Proxy) != "",
 	}
 	if m.self != nil {
 		u := *m.self
@@ -429,6 +450,20 @@ func (m *Manager) SetBotUsername(name string) error {
 	m.inline = make(map[string]inlineEntry)
 	m.inlineMu.Unlock()
 	return nil
+}
+
+// SetProxy 保存 Telegram 连接代理；空字符串表示直连。修改在下次建立连接时生效。
+func (m *Manager) SetProxy(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw != "" {
+		if _, err := proxyDialFunc(raw); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	m.cfg.Proxy = raw
+	m.mu.Unlock()
+	return m.persistConfig()
 }
 
 // Configure 更新 api_id/api_hash（登录前填写）；空值表示保持不变。
@@ -516,7 +551,7 @@ func (m *Manager) LoginStart(ctx context.Context, apiID int, apiHash, phone stri
 
 	m.stopClient()
 
-	cfg := Config{APIID: apiID, APIHash: apiHash, Phone: phone}
+	cfg := Config{APIID: apiID, APIHash: apiHash, Phone: phone, Proxy: prev.Proxy}
 	m.mu.Lock()
 	cfg.BotUsername = m.cfg.BotUsername
 	m.cfg = cfg
@@ -662,6 +697,7 @@ func (m *Manager) ImportSession(ctx context.Context, apiID int, apiHash, phone, 
 		APIHash:     apiHash,
 		Phone:       strings.TrimSpace(phone),
 		BotUsername: normalizeBot(botUsername),
+		Proxy:       prevCfg.Proxy,
 	}
 	if cfg.Phone == "" {
 		cfg.Phone = prevCfg.Phone
@@ -762,6 +798,10 @@ func (m *Manager) clearCaches() {
 	m.botAt = time.Time{}
 	m.inline = make(map[string]inlineEntry)
 	m.inlineMu.Unlock()
+	m.mediaMu.Lock()
+	m.mediaPages = make(map[mediaPageKey]mediaPageEntry)
+	m.mediaMu.Unlock()
+	m.clearPeers()
 }
 
 // Logout 注销服务端会话并清理本地会话文件。
@@ -801,6 +841,10 @@ func (m *Manager) Logout(ctx context.Context) error {
 	m.botAt = time.Time{}
 	m.inline = make(map[string]inlineEntry)
 	m.inlineMu.Unlock()
+	m.mediaMu.Lock()
+	m.mediaPages = make(map[mediaPageKey]mediaPageEntry)
+	m.mediaMu.Unlock()
+	m.clearPeers()
 	if logoutErr != nil {
 		return friendlyError(logoutErr)
 	}

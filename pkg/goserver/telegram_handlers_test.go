@@ -29,6 +29,7 @@ func (f *fakeTelegram) Status() telegram.Status {
 }
 func (f *fakeTelegram) Configure(int, string) error { return nil }
 func (f *fakeTelegram) SetBotUsername(string) error { return nil }
+func (f *fakeTelegram) SetProxy(string) error       { return nil }
 func (f *fakeTelegram) LoginStart(context.Context, int, string, string) error {
 	return nil
 }
@@ -50,8 +51,20 @@ func (f *fakeTelegram) Channels(context.Context) ([]telegram.Channel, error) {
 func (f *fakeTelegram) Media(context.Context, int64, int, int) ([]telegram.Media, int, error) {
 	return f.media, f.next, nil
 }
+func (f *fakeTelegram) MediaSearch(context.Context, int64, string, int, int) ([]telegram.Media, int, error) {
+	return f.media, f.next, nil
+}
 func (f *fakeTelegram) Search(context.Context, string, string) ([]telegram.SearchResult, string, error) {
 	return []telegram.SearchResult{{ID: "r1", Kind: "link", URL: "https://e/x"}}, "next", nil
+}
+func (f *fakeTelegram) ResolveLink(_ context.Context, raw string) (*telegram.LinkDetail, error) {
+	return &telegram.LinkDetail{Kind: telegram.LinkChannel, URL: raw}, nil
+}
+func (f *fakeTelegram) Channel(_ context.Context, ref string) (telegram.ChannelInfo, error) {
+	return telegram.ChannelInfo{ID: 42, Title: "chan", Joined: true}, nil
+}
+func (f *fakeTelegram) JoinChannel(_ context.Context, ref string) (telegram.ChannelInfo, error) {
+	return telegram.ChannelInfo{ID: 42, Title: "chan", Joined: true}, nil
 }
 func (f *fakeTelegram) OpenStream(context.Context, string) (*telegram.Stream, error) {
 	return f.stream, nil

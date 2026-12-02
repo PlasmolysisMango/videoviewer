@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -12,7 +13,26 @@ const (
 	channelsTTL  = 10 * time.Minute
 	dialogPage   = 100
 	maxDialogPgs = 20
+
+	mediaPageTTL = 3 * time.Minute
+	mediaPageMax = 128
+
+	// 一页消息可能全是文字；最多再向后扫几页找媒体，避免前端误判“无媒体”。
+	mediaScanPages = 3
 )
+
+type mediaPageKey struct {
+	channelID int64
+	offsetID  int
+	limit     int
+	query     string
+}
+
+type mediaPageEntry struct {
+	items []Media
+	next  int
+	at    time.Time
+}
 
 // Channels 列出账号已加入的频道/超级群组。
 func (m *Manager) Channels(ctx context.Context) ([]Channel, error) {
@@ -57,6 +77,17 @@ func (m *Manager) Channels(ctx context.Context) ([]Channel, error) {
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+func channelKind(ch *tg.Channel) string {
+	switch {
+	case ch.Broadcast:
+		return "channel"
+	case ch.Megagroup:
+		return "supergroup"
+	default:
+		return "group"
+	}
 }
 
 func (m *Manager) loadChannels(ctx context.Context, api *tg.Client) error {
@@ -177,25 +208,167 @@ func (m *Manager) Media(ctx context.Context, channelID int64, offsetID, limit in
 	if err != nil {
 		return nil, 0, err
 	}
-	if limit <= 0 {
-		limit = 30
+	ch, err := m.channelByID(ctx, api, channelID)
+	if err != nil {
+		return nil, 0, err
 	}
-	if limit > 100 {
-		limit = 100
+	limit = mediaLimit(limit)
+	if offsetID > 0 {
+		if items, next, ok := m.cachedMediaPage(ch.ID, offsetID, limit, ""); ok {
+			return items, next, nil
+		}
+	}
+	items, next, err := m.mediaForChannel(ctx, api, ch, offsetID, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	if offsetID > 0 {
+		m.storeMediaPage(ch.ID, offsetID, limit, "", items, next)
+	}
+	return items, next, nil
+}
+
+// MediaSearch 在频道内按关键词搜索媒体；空关键词退化为按时间分页。
+func (m *Manager) MediaSearch(ctx context.Context, channelID int64, query string, offsetID, limit int) ([]Media, int, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return m.Media(ctx, channelID, offsetID, limit)
+	}
+	api, err := m.apiClient()
+	if err != nil {
+		return nil, 0, err
 	}
 	ch, err := m.channelByID(ctx, api, channelID)
 	if err != nil {
 		return nil, 0, err
 	}
-	res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-		Peer:     ch.AsInputPeer(),
-		OffsetID: offsetID,
-		Limit:    limit,
-	})
-	if err != nil {
-		return nil, 0, friendlyError(err)
+	limit = mediaLimit(limit)
+	if offsetID > 0 {
+		if items, next, ok := m.cachedMediaPage(ch.ID, offsetID, limit, query); ok {
+			return items, next, nil
+		}
 	}
-	msgs := messagesOf(res)
+	items, next, err := m.scanMediaPages(ctx, ch, offsetID, limit,
+		func(ctx context.Context, cursor int) ([]tg.MessageClass, error) {
+			res, err := api.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+				Peer:     ch.AsInputPeer(),
+				Q:        query,
+				Filter:   &tg.InputMessagesFilterEmpty{},
+				OffsetID: cursor,
+				Limit:    limit,
+			})
+			if err != nil {
+				return nil, friendlyChannelError(err)
+			}
+			return messagesOf(res), nil
+		})
+	if err != nil {
+		return nil, 0, err
+	}
+	if offsetID > 0 {
+		m.storeMediaPage(ch.ID, offsetID, limit, query, items, next)
+	}
+	return items, next, nil
+}
+
+func mediaLimit(limit int) int {
+	if limit <= 0 {
+		return 30
+	}
+	if limit > 100 {
+		return 100
+	}
+	return limit
+}
+
+func cloneMedia(items []Media) []Media {
+	out := make([]Media, len(items))
+	copy(out, items)
+	return out
+}
+
+// 首屏（offsetID == 0）不缓存，保证下拉刷新能拿到最新消息；后续页按 offset
+// 缓存，因为 Telegram 的 offset_id 是消息 ID，新消息不会使旧页错位。
+func (m *Manager) cachedMediaPage(channelID int64, offsetID, limit int, query string) ([]Media, int, bool) {
+	key := mediaPageKey{channelID: channelID, offsetID: offsetID, limit: limit, query: query}
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	entry, ok := m.mediaPages[key]
+	if !ok {
+		return nil, 0, false
+	}
+	if time.Since(entry.at) >= mediaPageTTL {
+		delete(m.mediaPages, key)
+		return nil, 0, false
+	}
+	return cloneMedia(entry.items), entry.next, true
+}
+
+func (m *Manager) storeMediaPage(channelID int64, offsetID, limit int, query string, items []Media, next int) {
+	key := mediaPageKey{channelID: channelID, offsetID: offsetID, limit: limit, query: query}
+	entry := mediaPageEntry{
+		items: cloneMedia(items),
+		next:  next,
+		at:    time.Now(),
+	}
+	m.mediaMu.Lock()
+	defer m.mediaMu.Unlock()
+	if len(m.mediaPages) >= mediaPageMax {
+		for k, v := range m.mediaPages {
+			if time.Since(v.at) >= mediaPageTTL {
+				delete(m.mediaPages, k)
+			}
+		}
+		for k := range m.mediaPages {
+			if len(m.mediaPages) < mediaPageMax {
+				break
+			}
+			delete(m.mediaPages, k)
+		}
+	}
+	m.mediaPages[key] = entry
+}
+
+func (m *Manager) mediaForChannel(ctx context.Context, api *tg.Client, ch *tg.Channel, offsetID, limit int) ([]Media, int, error) {
+	limit = mediaLimit(limit)
+	return m.scanMediaPages(ctx, ch, offsetID, limit,
+		func(ctx context.Context, cursor int) ([]tg.MessageClass, error) {
+			res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
+				Peer:     ch.AsInputPeer(),
+				OffsetID: cursor,
+				Limit:    limit,
+			})
+			if err != nil {
+				return nil, friendlyChannelError(err)
+			}
+			return messagesOf(res), nil
+		})
+}
+
+// scanMediaPages 从 offsetID 开始取消息并过滤媒体；若整页都是文字，
+// 继续向后取，最多 mediaScanPages 页，避免“有游标却显示无媒体”。
+func (m *Manager) scanMediaPages(ctx context.Context, ch *tg.Channel, offsetID, limit int,
+	fetch func(context.Context, int) ([]tg.MessageClass, error)) ([]Media, int, error) {
+	items := make([]Media, 0, limit)
+	cursor := offsetID
+	lastNext := 0
+	for page := 0; page < mediaScanPages; page++ {
+		msgs, err := fetch(ctx, cursor)
+		if err != nil {
+			return nil, 0, err
+		}
+		pageItems, next := m.collectMedia(ch, msgs, limit)
+		items = append(items, pageItems...)
+		lastNext = next
+		if len(pageItems) > 0 || next == 0 {
+			return items, next, nil
+		}
+		cursor = next
+	}
+	return items, lastNext, nil
+}
+
+func (m *Manager) collectMedia(ch *tg.Channel, msgs []tg.MessageClass, limit int) ([]Media, int) {
 	items := make([]Media, 0, len(msgs))
 	for _, mc := range msgs {
 		msg, ok := mc.(*tg.Message)
@@ -215,7 +388,7 @@ func (m *Manager) Media(ctx context.Context, channelID int64, offsetID, limit in
 			}
 		}
 	}
-	return items, next, nil
+	return items, next
 }
 
 func messagesOf(res tg.MessagesMessagesClass) []tg.MessageClass {

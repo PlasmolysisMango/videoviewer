@@ -68,7 +68,7 @@ func (m *Manager) resolveBot(ctx context.Context, api *tg.Client, name string) (
 	}
 	var found *tg.User
 	for _, u := range res.Users {
-		if user, ok := u.(*tg.User); ok && strings.EqualFold(userUsername(user), name) {
+		if user, ok := u.(*tg.User); ok && hasUsername(user, name) {
 			found = user
 			break
 		}
@@ -90,6 +90,20 @@ func userUsername(u *tg.User) string {
 	return ""
 }
 
+// hasUsername 兼顾可收藏用户名（如 @JISO）——这类用户名不在 User.Username
+// 里，而是出现在 User.Usernames 列表中。
+func hasUsername(u *tg.User, name string) bool {
+	if strings.EqualFold(userUsername(u), name) {
+		return true
+	}
+	for _, un := range u.Usernames {
+		if strings.EqualFold(un.Username, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func inlineCacheKey(name, query, offset string) string {
 	return name + "|" + query + "|" + offset
 }
@@ -97,19 +111,42 @@ func inlineCacheKey(name, query, offset string) string {
 // botResults 返回（可能缓存的）inline 搜索结果。
 func (m *Manager) botResults(ctx context.Context, api *tg.Client, bot *tg.User, name, query, offset string) (inlineEntry, error) {
 	key := inlineCacheKey(name, query, offset)
-	m.inlineMu.Lock()
-	if entry, ok := m.inline[key]; ok && time.Since(entry.at) < inlineCacheTTL {
-		m.inlineMu.Unlock()
+	if entry, ok := m.cachedBotResults(key); ok {
 		return entry, nil
 	}
-	m.inlineMu.Unlock()
-
-	entry, err := m.fetchBotResults(ctx, api, bot, query, offset)
+	// 同一查询并发提交时只打一次 RPC；组内再查一次缓存，避免前一个请求
+	// 刚写入后等待者又重复请求。
+	v, err, _ := m.sf.Do("inline:"+key, func() (any, error) {
+		if entry, ok := m.cachedBotResults(key); ok {
+			return entry, nil
+		}
+		entry, err := m.fetchBotResults(ctx, api, bot, query, offset)
+		if err != nil {
+			return nil, err
+		}
+		m.storeBotResults(key, entry)
+		return entry, nil
+	})
 	if err != nil {
 		return inlineEntry{}, err
 	}
+	entry, _ := v.(inlineEntry)
+	return entry, nil
+}
 
+func (m *Manager) cachedBotResults(key string) (inlineEntry, bool) {
 	m.inlineMu.Lock()
+	defer m.inlineMu.Unlock()
+	entry, ok := m.inline[key]
+	if !ok || time.Since(entry.at) >= inlineCacheTTL {
+		return inlineEntry{}, false
+	}
+	return entry, true
+}
+
+func (m *Manager) storeBotResults(key string, entry inlineEntry) {
+	m.inlineMu.Lock()
+	defer m.inlineMu.Unlock()
 	if len(m.inline) >= inlineCacheMax {
 		for k, v := range m.inline {
 			if time.Since(v.at) > inlineCacheTTL {
@@ -126,14 +163,14 @@ func (m *Manager) botResults(ctx context.Context, api *tg.Client, bot *tg.User, 
 		}
 	}
 	m.inline[key] = entry
-	m.inlineMu.Unlock()
-	return entry, nil
 }
 
 func (m *Manager) fetchBotResults(ctx context.Context, api *tg.Client, bot *tg.User, query, offset string) (inlineEntry, error) {
 	res, err := api.MessagesGetInlineBotResults(ctx, &tg.MessagesGetInlineBotResultsRequest{
-		Bot:    bot.AsInput(),
-		Peer:   bot.AsInputPeer(),
+		Bot: bot.AsInput(),
+		// Peer 必须是当前打开的会话；传机器人自己会导致部分机器人不应答
+		// （BOT_RESPONSE_TIMEOUT），这里用“自己”作为上下文。
+		Peer:   &tg.InputPeerSelf{},
 		Query:  query,
 		Offset: offset,
 	})
@@ -214,7 +251,7 @@ func (m *Manager) inlineResultToSearch(botName, query, offset string, res tg.Bot
 		}
 		return SearchResult{}, false
 	case *tg.BotInlineResult:
-		url := strings.TrimSpace(v.URL)
+		url := inlineResultURL(v)
 		if url == "" {
 			return SearchResult{}, false
 		}
@@ -230,6 +267,23 @@ func (m *Manager) inlineResultToSearch(botName, query, offset string, res tg.Bot
 	default:
 		return SearchResult{}, false
 	}
+}
+
+// inlineResultURL 取结果链接。极搜等机器人把链接放在 description 里而
+// 不填 url 字段，因此需要从标题/描述中提取。
+func inlineResultURL(v *tg.BotInlineResult) string {
+	if url := strings.TrimSpace(v.URL); url != "" {
+		return url
+	}
+	for _, s := range []string{v.Description, v.Title} {
+		for _, field := range strings.Fields(s) {
+			field = strings.Trim(field, "()[]<>\"'.,，。")
+			if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") || strings.HasPrefix(field, "tg://") {
+				return field
+			}
+		}
+	}
+	return ""
 }
 
 func inlineResultID(res tg.BotInlineResultClass) (string, bool) {
