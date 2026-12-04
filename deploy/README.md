@@ -17,8 +17,8 @@ go build -o /usr/local/bin/vvsync-keygen ./cmd/vvsync-keygen
 ```sh
 useradd --system --home /var/lib/vvsync --shell /usr/sbin/nologin vvsync
 install -d -m 0700 -o vvsync -g vvsync /var/lib/vvsync
+install -d -m 0750 -o root -g vvsync /etc/vvsync
 install -d -m 0700 -o vvsync -g vvsync /etc/vvsync/keys
-install -d -m 0755 /etc/vvsync
 ```
 
 ## 2. 密钥
@@ -32,6 +32,8 @@ install -d -m 0755 /etc/vvsync
 ```
 
 - 私钥文件权限应为 `0600`，目录 `0700`；不要提交私钥、不要打印内容。
+- vvsync 以 `vvsync` 用户运行，需把私钥交给该用户读取：
+  `chown vvsync:vvsync /etc/vvsync/keys/*.json && chmod 0600 /etc/vvsync/keys/*.json`。
 - 输出中的 `kid` 必须与 `embedded_pubkey.json` 一致，否则 vvsync 会拒绝启动。
 - 必须备份 `/etc/vvsync/keys/`：私钥丢失后云端密文凭据无法解密。
 - 轮换密钥时保留旧 `kid` 私钥，直到所有设备完成一次同步。
@@ -39,12 +41,12 @@ install -d -m 0755 /etc/vvsync
 ## 3. 网关密钥
 
 vvsync 用常量时间校验网关注入的 `X-Entry-Proxy-Key`。生成随机值并确保只有
-root 与 vvsync（或 nginx 可读）可访问：
+vvsync 可访问（nginx 只负责注入该头，不读取文件）：
 
 ```sh
 openssl rand -hex 32 > /etc/vvsync/proxy.key
 chmod 0600 /etc/vvsync/proxy.key
-chown root:root /etc/vvsync/proxy.key
+chown vvsync:vvsync /etc/vvsync/proxy.key
 ```
 
 nginx 侧需在 `snippets/entry-proxy.conf`（或包含它的位置）设置相同的值，例如
