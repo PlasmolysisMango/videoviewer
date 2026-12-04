@@ -68,10 +68,12 @@ journalctl -u vvsync --no-pager -n 20
 1. 将 `deploy/nginx/videoviewer-sync.conf.example` 放入站点配置并 `nginx -t`。
 2. 该 location 依赖门户已有的 `snippets/entry-auth.conf` 与
    `snippets/entry-proxy.conf`；转发前会清空 `Cookie`。
-3. 部署门户新版本，执行数据库迁移（`entry/internal/store/migrations/0002_videoviewer.sql`），
-   确认服务列表中已有 `/videoviewer/`，普通用户默认获得授权。
+3. 部署门户新版本并执行数据库迁移（`0002_videoviewer.sql` 与
+   `0003_videoviewer_superadmin_only.sql`）。`videoviewer` 仅用于本项目，
+   不在门户仪表盘、公开服务列表或门户管理后台展示；访问权限仅限超级管理员：
+   迁移会撤销普通用户/管理员授权，并从 `default_service_keys` 中移除。
 4. App 中的门户地址填写门户根地址（如 `https://47.99.132.211`），路径由网关
-   统一转发到 vvsync。
+   统一转发到 vvsync。只有超级管理员的门户账号可以完成登录后的同步请求。
 
 ## 6. 验证
 
@@ -81,7 +83,7 @@ curl -fsS 127.0.0.1:19090/healthz
 
 - 无 `X-Entry-Proxy-Key`、错误 key、错误 service、带浏览器 `Origin` 的请求应被拒绝。
 - 通过门户登录后访问 `https://<门户>/videoviewer/` 应返回
-  `{"service":"vvsync","protocol":1}`。
+  `{"service":"vvsync","protocol":1}`；仅超级管理员账号可用，其他角色返回 401/403。
 - 检查 `/var/lib/vvsync` 与 `/etc/vvsync/keys` 下文件均为 `0600`。
 - 日志只应出现 dataset/key/kid 等元信息，不应出现 Cookie、密码、api_hash、
   Telegram session、CF Cookie 或密钥。
