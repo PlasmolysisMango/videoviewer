@@ -15,6 +15,7 @@ import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "com.videoviewer/goserver"
@@ -69,6 +70,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "getServerAddr" -> {
                     result.success(GoServerBridge.addr())
+                }
+                "getLocalToken" -> {
+                    val file = File(filesDir, "local_api.token")
+                    result.success(if (file.exists()) file.readText().trim() else "")
                 }
                 "getStorageOptions" -> {
                     result.success(storageOptions())

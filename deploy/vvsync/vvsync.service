@@ -1,0 +1,21 @@
+[Unit]
+Description=VideoViewer sync service (vvsync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vvsync
+Group=vvsync
+ExecStart=/usr/local/bin/vvsync -addr 127.0.0.1:19090 -data /var/lib/vvsync -keys /etc/vvsync/keys -proxy-key-file /etc/vvsync/proxy.key
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vvsync
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -45,11 +45,13 @@ type HTTPClient struct {
 // cf_clearance 与“签发时的 UA + 出口 IP”绑定，故 replay 时必须携带同一 UA（本结构会锁定 UA）。
 type CFCredential struct {
 	// Cookie 原始 Cookie 串，如 "cf_clearance=xxx; __cf_bm=yyy"。
-	Cookie string
+	Cookie string `json:"cookie,omitempty"`
 	// UA 与该凭证绑定的 User-Agent；非空时覆盖请求 UA。
-	UA string
+	UA string `json:"ua,omitempty"`
 	// Expires 过期时间；零值表示不主动判过期（依赖外部 403 重取）。
-	Expires time.Time
+	Expires time.Time `json:"expires,omitempty"`
+	// UpdatedAt 是凭证写入时间，用于多端同步的 LWW 时间戳。
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
 // Valid 判断凭证是否仍可用（有内容且未过期）。

@@ -754,6 +754,14 @@ func (c *Client) Session() (cookie, appToken string) { return c.t.session() }
 // ClearSession forgets the stored auth material (logout).
 func (c *Client) ClearSession() { c.t.clearSession() }
 
+// SetSession replaces the stored auth material wholesale (used by sync apply).
+func (c *Client) SetSession(cookie, appToken string) {
+	c.t.mu.Lock()
+	defer c.t.mu.Unlock()
+	c.t.cookie = cookie
+	c.t.appToken = appToken
+}
+
 // SetWebCookie installs a web session cookie (e.g. imported from a browser
 // copy of the JavDB session) so login-walled web pages (/tags) become
 // accessible; the site's login form is captcha-protected, so no password

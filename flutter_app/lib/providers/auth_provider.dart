@@ -20,14 +20,20 @@ class AuthProvider with ChangeNotifier {
   /// 有保存的账号密码时总是重新登录刷新会话：旧 token 可能因后端重启
   /// 或过期而失效，直接恢复会导致后续接口报 “login required”。
   Future<void> loadSavedCredentials() async {
+    // 同步可能已把 JavDB 会话恢复到本机后端：优先采用后端登录态，
+    // 避免没有本地账号密码时误判为未登录。
+    if (await refreshBackendStatus()) return;
+
     final prefs = await SharedPreferences.getInstance();
     final username = prefs.getString('username');
 
     // 有保存的账号密码 → 自动登录（刷新会话）
     final savedUser = prefs.getString('saved_user');
     final savedPass = prefs.getString('saved_pass');
-    if (savedUser != null && savedUser.isNotEmpty &&
-        savedPass != null && savedPass.isNotEmpty) {
+    if (savedUser != null &&
+        savedUser.isNotEmpty &&
+        savedPass != null &&
+        savedPass.isNotEmpty) {
       AppLogger.info('Auto-login with saved credentials for: $savedUser');
       final ok = await login(savedUser, savedPass, saveCredentials: false);
       if (ok) return;
@@ -107,8 +113,10 @@ class AuthProvider with ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final savedUser = prefs.getString('saved_user');
     final savedPass = prefs.getString('saved_pass');
-    if (savedUser == null || savedUser.isEmpty ||
-        savedPass == null || savedPass.isEmpty) {
+    if (savedUser == null ||
+        savedUser.isEmpty ||
+        savedPass == null ||
+        savedPass.isEmpty) {
       return false;
     }
     try {
@@ -123,6 +131,47 @@ class AuthProvider with ChangeNotifier {
       AppLogger.warning('Silent re-login failed: $e');
       return false;
     }
+  }
+
+  /// 同步后端会话后刷新登录态：同步可能恢复或清除 JavDB 凭据。
+  /// 后端已登录时使用本地哨兵 token（JavDB 接口由后端会话驱动）。
+  Future<bool> refreshBackendStatus() async {
+    try {
+      final status = await _client.authStatus();
+      if (status['logged_in'] == true) {
+        final name = (status['username'] as String?)?.trim() ?? '';
+        _client.setToken('local');
+        _username = name.isEmpty ? 'local' : name;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('username', _username!);
+        notifyListeners();
+        return true;
+      }
+      if (_client.token == 'local') {
+        _client.setToken(null);
+        _username = null;
+        notifyListeners();
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 清空 Flutter 侧保存的 JavDB 凭据与标记缓存（换绑门户账号后调用）。
+  /// 不访问后端；本机后端凭据已由 /api/sync/rebind 清除。
+  Future<void> clearBackendCredentials() async {
+    _client.setToken(null);
+    _username = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('jwt_token');
+    await prefs.remove('username');
+    await prefs.remove('saved_user');
+    await prefs.remove('saved_pass');
+    await prefs.remove('user_marks_want_watch');
+    await prefs.remove('user_marks_watched');
+    await prefs.remove('user_lists');
+    notifyListeners();
   }
 
   Future<void> logout() async {

@@ -12,6 +12,7 @@ import '../services/download_settings.dart';
 import '../services/logger.dart';
 import '../services/subtitle_sync_service.dart';
 import '../services/telegram_settings.dart';
+import 'sync_settings_screen.dart';
 import 'telegram/telegram_screen.dart';
 import 'video_player_screen.dart' show PlayerDefaults;
 
@@ -722,6 +723,16 @@ class _SettingsScreenState extends State<SettingsScreen>
             ),
             trailing: const Icon(Icons.arrow_drop_down),
             onTap: _pickStorage,
+          ),
+          const _SectionHeader('数据与同步'),
+          ListTile(
+            leading: const Icon(Icons.devices_outlined),
+            title: const Text('多端同步'),
+            subtitle: const Text('观影历史、收藏订阅、频道与偏好跨设备同步'),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const SyncSettingsScreen()),
+            ),
           ),
           const _SectionHeader('网页版'),
           ListTile(

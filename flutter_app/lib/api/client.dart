@@ -5,11 +5,13 @@ import '../services/backend_launcher.dart';
 import 'aacg_models.dart';
 import 'asmr_models.dart';
 import 'models.dart';
+import 'sync_models.dart';
 import 'telegram_models.dart';
 
 class JavDBClient {
   final String baseUrl;
   String? _token;
+  String? _localToken;
 
   // 自愈 HTTP client：本机内嵌后端被系统冻结/回收导致连接级失败时，
   // 先拉起后端再重试一次（仅非 Web 平台生效）。
@@ -23,10 +25,108 @@ class JavDBClient {
     _token = token;
   }
 
+  /// Capability token for the native-only sync/auth endpoints.
+  void setLocalToken(String? token) {
+    _localToken = token;
+  }
+
   Map<String, String> get _headers => {
         'Content-Type': 'application/json',
         if (_token != null) 'Authorization': 'Bearer $_token',
+        if (_localToken != null && _localToken!.isNotEmpty)
+          'X-VV-Local-Token': _localToken!,
       };
+
+  /// Backend-reported JavDB login state (survives sync-applied credentials).
+  Future<Map<String, dynamic>> authStatus() async {
+    final response = await _http.get(
+      Uri.parse('$baseUrl/api/auth/status'),
+      headers: _headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw _apiError(response, 'auth status failed');
+  }
+
+  Future<Map<String, dynamic>> syncStatus() async {
+    final response = await _http.get(
+      Uri.parse('$baseUrl/api/sync/status'),
+      headers: _headers,
+    );
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw _syncError(response);
+  }
+
+  Future<Map<String, dynamic>> syncRun({
+    required String portalBase,
+    required String portalCookie,
+    required String deviceId,
+    bool first = false,
+    bool skipCredentials = false,
+    List<SyncRecord> changes = const [],
+  }) async {
+    final response = await _http
+        .post(
+          Uri.parse('$baseUrl/api/sync/run'),
+          headers: _headers,
+          body: jsonEncode({
+            'portal_base': portalBase,
+            'portal_cookie': portalCookie,
+            'device_id': deviceId,
+            'first': first,
+            'skip_credentials': skipCredentials,
+            'changes': changes.map((r) => r.toJson()).toList(),
+          }),
+        )
+        .timeout(const Duration(seconds: 90));
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw _syncError(response);
+  }
+
+  Future<Map<String, dynamic>> syncRebind({
+    required String portalBase,
+    required String portalCookie,
+    required String deviceId,
+    String confirm = 'WIPE',
+  }) async {
+    final response = await _http
+        .post(
+          Uri.parse('$baseUrl/api/sync/rebind'),
+          headers: _headers,
+          body: jsonEncode({
+            'portal_base': portalBase,
+            'portal_cookie': portalCookie,
+            'device_id': deviceId,
+            'confirm': confirm,
+          }),
+        )
+        .timeout(const Duration(seconds: 60));
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+    throw _syncError(response);
+  }
+
+  SyncApiException _syncError(http.Response response) {
+    var code = 'sync_failed';
+    var message = '';
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final rawCode = decoded['error'];
+        if (rawCode is String && rawCode.isNotEmpty) code = rawCode;
+        final rawMessage = decoded['message'];
+        if (rawMessage is String) message = rawMessage;
+      }
+    } catch (_) {}
+    if (message.isEmpty) message = code;
+    return SyncApiException(response.statusCode, code, message);
+  }
 
   Future<Map<String, dynamic>> login(String username, String password) async {
     final response = await _http.post(

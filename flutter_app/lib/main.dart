@@ -19,6 +19,8 @@ import 'services/download_settings.dart';
 import 'services/logger.dart';
 import 'services/subtitle_service.dart';
 import 'services/subtitle_sync_service.dart';
+import 'services/sync_service.dart';
+import 'widgets/sync_bootstrap.dart';
 
 String? _serverStartError;
 
@@ -87,6 +89,7 @@ Future<void> _runApp() async {
 
   // Create API client using the backend URL
   final client = JavDBClient(BackendLauncher.baseUrl);
+  client.setLocalToken(BackendLauncher.localToken);
 
   // 下载设置绑定 client（并发/限速推送后端），随后同步一次当前配置。
   DownloadSettings.bind(client);
@@ -132,58 +135,62 @@ class MyApp extends StatelessWidget {
             context.read<AuthProvider>(),
           )..init(),
         ),
+        // 多端同步：SyncBootstrap 负责 load + 启动/回前台触发同步。
+        ChangeNotifierProvider(create: (_) => SyncService(client)),
       ],
-      child: Consumer<ThemeProvider>(
-        builder: (context, themeProvider, _) => MaterialApp(
-          title: 'JavDB',
-          debugShowCheckedModeBanner: false,
-          // 统一浅色主题（白色背景）；深色模式可由用户手动开启或跟随系统。
-          // fontFamilyFallback：Windows 默认 Segoe UI 无中文字形，回退到宋体
-          // 等衬线字体显得不自然，显式指定微软雅黑优先。
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-            useMaterial3: true,
-            fontFamilyFallback: _cjkFontFallback,
-          ),
-          darkTheme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(
-                seedColor: Colors.blue, brightness: Brightness.dark),
-            useMaterial3: true,
-            fontFamilyFallback: _cjkFontFallback,
-          ),
-          themeMode: themeProvider.mode,
-          initialRoute: '/home',
-          routes: {
-            '/login': (context) => const LoginScreen(),
-            '/home': (context) => const HomeScreen(),
-          },
-          builder: (context, child) {
-            // Show server start error dialog if needed
-            if (_serverStartError != null) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (context.mounted) {
-                  showDialog(
-                    context: context,
-                    barrierDismissible: false,
-                    builder: (dialogContext) => AlertDialog(
-                      title: const Text('后端服务启动失败'),
-                      content: SelectableText(
-                        _serverStartError!,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.of(dialogContext).pop(),
-                          child: const Text('继续 (部分功能不可用)'),
+      child: SyncBootstrap(
+        child: Consumer<ThemeProvider>(
+          builder: (context, themeProvider, _) => MaterialApp(
+            title: 'JavDB',
+            debugShowCheckedModeBanner: false,
+            // 统一浅色主题（白色背景）；深色模式可由用户手动开启或跟随系统。
+            // fontFamilyFallback：Windows 默认 Segoe UI 无中文字形，回退到宋体
+            // 等衬线字体显得不自然，显式指定微软雅黑优先。
+            theme: ThemeData(
+              colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+              useMaterial3: true,
+              fontFamilyFallback: _cjkFontFallback,
+            ),
+            darkTheme: ThemeData(
+              colorScheme: ColorScheme.fromSeed(
+                  seedColor: Colors.blue, brightness: Brightness.dark),
+              useMaterial3: true,
+              fontFamilyFallback: _cjkFontFallback,
+            ),
+            themeMode: themeProvider.mode,
+            initialRoute: '/home',
+            routes: {
+              '/login': (context) => const LoginScreen(),
+              '/home': (context) => const HomeScreen(),
+            },
+            builder: (context, child) {
+              // Show server start error dialog if needed
+              if (_serverStartError != null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (context.mounted) {
+                    showDialog(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (dialogContext) => AlertDialog(
+                        title: const Text('后端服务启动失败'),
+                        content: SelectableText(
+                          _serverStartError!,
+                          style: const TextStyle(fontSize: 12),
                         ),
-                      ],
-                    ),
-                  );
-                }
-              });
-            }
-            return child ?? const SizedBox.shrink();
-          },
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(dialogContext).pop(),
+                            child: const Text('继续 (部分功能不可用)'),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+                });
+              }
+              return child ?? const SizedBox.shrink();
+            },
+          ),
         ),
       ),
     );

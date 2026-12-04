@@ -21,9 +21,13 @@ class BackendLauncher {
 
   static Process? _windowsProcess;
   static bool _isInitialized = false;
+  static String? _localToken;
 
   /// Returns the base URL for API calls.
   static String get baseUrl => _baseUrl;
+
+  /// Capability token for native-only endpoints (auth/sync).
+  static String? get localToken => _localToken;
 
   /// Returns whether the backend has been initialized.
   static bool get isInitialized => _isInitialized;
@@ -45,6 +49,7 @@ class BackendLauncher {
       // 已初始化不代表后端还活着：Android 上进程可能被系统冻结/查杀后部分恢复，
       // 先做一次健康探测，失败则继续走重启流程。
       if (await _healthy()) {
+        if (_localToken == null) await _loadLocalToken();
         debugPrint('BackendLauncher: already initialized (health check passed)');
         return;
       }
@@ -83,8 +88,34 @@ class BackendLauncher {
 
     // Wait for server to be ready
     await _waitForReady();
+    await _loadLocalToken();
     _isInitialized = true;
     debugPrint('BackendLauncher: initialized successfully');
+  }
+
+  /// Loads the native capability token written by the embedded backend.
+  static Future<void> _loadLocalToken() async {
+    for (var attempt = 0; attempt < 15; attempt++) {
+      try {
+        var token = '';
+        if (Platform.isAndroid) {
+          token = await _channel.invokeMethod<String>('getLocalToken') ?? '';
+        } else if (Platform.isWindows) {
+          final home = Platform.environment['USERPROFILE'];
+          if (home != null && home.isNotEmpty) {
+            final file = File('$home\\.videoviewer\\local_api.token');
+            if (await file.exists()) token = await file.readAsString();
+          }
+        }
+        token = token.trim();
+        if (token.isNotEmpty) {
+          _localToken = token;
+          return;
+        }
+      } catch (_) {}
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+    debugPrint('BackendLauncher: local API token not available');
   }
 
   /// Stops the Go backend server.

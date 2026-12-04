@@ -1,0 +1,21 @@
+# VideoViewer multi-device sync via the entry portal gateway.
+# Requires snippets/entry-auth.conf and snippets/entry-proxy.conf, and a
+# proxy.key shared with vvsync (-proxy-key-file).
+
+location = /videoviewer {
+    return 308 /videoviewer/;
+}
+
+location /videoviewer/ {
+    set $entry_service videoviewer;
+    include /etc/nginx/snippets/entry-auth.conf;
+    # entry-auth.conf only performs auth_request; identity headers are
+    # injected by entry-proxy.conf (which includes entry-identity.conf).
+    include /etc/nginx/snippets/entry-proxy.conf;
+    proxy_set_header Cookie "";
+    client_max_body_size 8m;
+    proxy_http_version 1.1;
+    proxy_pass http://127.0.0.1:19090/;
+    error_page 401 = @entry_api_401;
+    error_page 403 = @entry_api_403;
+}

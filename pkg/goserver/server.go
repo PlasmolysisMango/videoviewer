@@ -93,6 +93,12 @@ type Server struct {
 	mu      sync.Mutex
 	running bool
 
+	// syncMu serializes /api/sync/run and /api/sync/rebind.
+	syncMu sync.Mutex
+	// localToken is the per-install capability token required by native sync
+	// and auth-status endpoints (see local_token.go).
+	localToken string
+
 	// 主动重登（见 session.go refreshSessionIfExpired）：authMu 保证同一时刻
 	// 只有一次登录在途，authTriedAt 限制失败后的重试频率。
 	authMu      sync.Mutex
@@ -261,6 +267,7 @@ func New(cfg Config) (*Server, error) {
 	srv.prewarm = newPrewarmScheduler(srv)
 	srv.syncToken = newInternalSyncToken()
 	srv.tgJoin = newTelegramJoinGate()
+	srv.ensureLocalToken()
 	if dir, derr := storageDir(); derr == nil {
 		base := filepath.Join(dir, "subsync")
 		settingsPath := filepath.Join(base, "settings.json")
@@ -310,6 +317,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/logout", s.handleLogout)
+	// Native-only endpoints: loopback + X-VV-Local-Token, browser origins rejected.
+	mux.HandleFunc("GET /api/auth/status", s.nativeToken(s.handleAuthStatus))
+	mux.HandleFunc("GET /api/sync/status", s.nativeToken(s.handleSyncStatus))
+	mux.HandleFunc("POST /api/sync/run", s.nativeToken(s.handleSyncRun))
+	mux.HandleFunc("POST /api/sync/rebind", s.nativeToken(s.handleSyncRebind))
 	// 用户态（标记/清单）——与 JavDB 登录账号双向同步
 	mux.HandleFunc("GET /api/user/marks", s.handleUserMarksGet)
 	mux.HandleFunc("POST /api/user/marks", s.handleUserMarkSet)
@@ -401,23 +413,23 @@ func (s *Server) Start() error {
 	mux.HandleFunc("GET /api/asmr/gay/article", s.handleAsmrGayArticle)
 	// Telegram 用户账号：状态/登录/频道/媒体/极搜 inline 搜索/流式播放。
 	// 仅允许本机访问（会话与 api_hash 等同账号凭证）。
-	mux.HandleFunc("GET /api/telegram/status", loopbackOnly(s.handleTelegramStatus))
-	mux.HandleFunc("POST /api/telegram/config", loopbackOnly(s.handleTelegramConfig))
-	mux.HandleFunc("POST /api/telegram/login/start", loopbackOnly(s.handleTelegramLoginStart))
-	mux.HandleFunc("POST /api/telegram/login/code", loopbackOnly(s.handleTelegramLoginCode))
-	mux.HandleFunc("POST /api/telegram/login/password", loopbackOnly(s.handleTelegramLoginPassword))
-	mux.HandleFunc("POST /api/telegram/session/import", loopbackOnly(s.handleTelegramSessionImport))
-	mux.HandleFunc("POST /api/telegram/logout", loopbackOnly(s.handleTelegramLogout))
-	mux.HandleFunc("GET /api/telegram/channels", loopbackOnly(s.handleTelegramChannels))
-	mux.HandleFunc("GET /api/telegram/channels/{id}/media", loopbackOnly(s.handleTelegramMedia))
-	mux.HandleFunc("POST /api/telegram/channels/{id}/join", loopbackOnly(s.handleTelegramJoin))
-	mux.HandleFunc("GET /api/telegram/search", loopbackOnly(s.handleTelegramSearch))
-	mux.HandleFunc("GET /api/telegram/link", loopbackOnly(s.handleTelegramLink))
-	mux.HandleFunc("GET /api/telegram/subscriptions", loopbackOnly(s.handleTelegramSubscriptions))
-	mux.HandleFunc("POST /api/telegram/subscriptions", loopbackOnly(s.handleTelegramSubscribe))
-	mux.HandleFunc("DELETE /api/telegram/subscriptions/{id}", loopbackOnly(s.handleTelegramUnsubscribe))
-	mux.HandleFunc("GET /api/telegram/join/quota", loopbackOnly(s.handleTelegramJoinQuota))
-	mux.HandleFunc("POST /api/telegram/join/config", loopbackOnly(s.handleTelegramJoinConfig))
+	mux.HandleFunc("GET /api/telegram/status", nativeOnly(s.handleTelegramStatus))
+	mux.HandleFunc("POST /api/telegram/config", nativeOnly(s.handleTelegramConfig))
+	mux.HandleFunc("POST /api/telegram/login/start", nativeOnly(s.handleTelegramLoginStart))
+	mux.HandleFunc("POST /api/telegram/login/code", nativeOnly(s.handleTelegramLoginCode))
+	mux.HandleFunc("POST /api/telegram/login/password", nativeOnly(s.handleTelegramLoginPassword))
+	mux.HandleFunc("POST /api/telegram/session/import", nativeOnly(s.handleTelegramSessionImport))
+	mux.HandleFunc("POST /api/telegram/logout", nativeOnly(s.handleTelegramLogout))
+	mux.HandleFunc("GET /api/telegram/channels", nativeOnly(s.handleTelegramChannels))
+	mux.HandleFunc("GET /api/telegram/channels/{id}/media", nativeOnly(s.handleTelegramMedia))
+	mux.HandleFunc("POST /api/telegram/channels/{id}/join", nativeOnly(s.handleTelegramJoin))
+	mux.HandleFunc("GET /api/telegram/search", nativeOnly(s.handleTelegramSearch))
+	mux.HandleFunc("GET /api/telegram/link", nativeOnly(s.handleTelegramLink))
+	mux.HandleFunc("GET /api/telegram/subscriptions", nativeOnly(s.handleTelegramSubscriptions))
+	mux.HandleFunc("POST /api/telegram/subscriptions", nativeOnly(s.handleTelegramSubscribe))
+	mux.HandleFunc("DELETE /api/telegram/subscriptions/{id}", nativeOnly(s.handleTelegramUnsubscribe))
+	mux.HandleFunc("GET /api/telegram/join/quota", nativeOnly(s.handleTelegramJoinQuota))
+	mux.HandleFunc("POST /api/telegram/join/config", nativeOnly(s.handleTelegramJoinConfig))
 	mux.HandleFunc("GET /api/telegram/stream/{token}/{name}", loopbackOnly(s.handleTelegramStream))
 	mux.HandleFunc("GET /api/telegram/thumb/{token}", loopbackOnly(s.handleTelegramThumb))
 

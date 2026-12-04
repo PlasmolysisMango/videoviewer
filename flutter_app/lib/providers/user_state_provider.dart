@@ -58,6 +58,15 @@ class UserStateProvider extends ChangeNotifier {
         .toList();
   }
 
+  /// 多端同步后重读本地偏好（仅 UI 过滤开关，不触发远端请求）。
+  Future<void> reloadPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final next = prefs.getBool(_kHideWatched) ?? false;
+    if (next == _hideWatched) return;
+    _hideWatched = next;
+    notifyListeners();
+  }
+
   Future<void> toggleHideWatched() async {
     _hideWatched = !_hideWatched;
     notifyListeners();
@@ -137,7 +146,8 @@ class UserStateProvider extends ChangeNotifier {
       _marksLoaded = true;
       notifyListeners();
     } catch (e) {
-      if (await _retryAfterRelogin(e, depth, () => _refreshMarks(status, depth: depth + 1))) {
+      if (await _retryAfterRelogin(
+          e, depth, () => _refreshMarks(status, depth: depth + 1))) {
         return;
       }
       AppLogger.warning('Failed to refresh marks($status): $e');
@@ -151,8 +161,8 @@ class UserStateProvider extends ChangeNotifier {
       await _saveCache('user_lists', _lists);
       notifyListeners();
     } catch (e) {
-      if (await _retryAfterRelogin(e, depth,
-          () => refreshLists(movieId: movieId, depth: depth + 1))) {
+      if (await _retryAfterRelogin(
+          e, depth, () => refreshLists(movieId: movieId, depth: depth + 1))) {
         return;
       }
       AppLogger.warning('Failed to refresh lists: $e');
@@ -183,8 +193,7 @@ class UserStateProvider extends ChangeNotifier {
 
   /// 标记想看/看过。已标记同一状态时为取消。
   /// 返回操作后的实际状态（null 表示已取消）。
-  Future<String?> toggleMark(
-      Map<String, dynamic> movie, String status) async {
+  Future<String?> toggleMark(Map<String, dynamic> movie, String status) async {
     final id = movie['id'] as String?;
     if (id == null || id.isEmpty) return null;
     final marked = status == kMarkWantWatch ? isWantWatch(id) : isWatched(id);
@@ -278,8 +287,8 @@ class UserStateProvider extends ChangeNotifier {
     await refreshLists();
   }
 
-  Future<void> removeMovieFromList(String listId, String listName,
-      String movieId) async {
+  Future<void> removeMovieFromList(
+      String listId, String listName, String movieId) async {
     await _client.removeMovieFromList(listId, listName, movieId);
     await refreshLists();
   }

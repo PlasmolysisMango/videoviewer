@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 )
 
 // normalizeHost 归一化主机名：小写、去端口、去前导点。
@@ -64,10 +65,39 @@ func (s *CFStore) Set(host string, cred CFCredential) {
 	if s.data == nil {
 		s.data = map[string]CFCredential{}
 	}
+	if cred.UpdatedAt.IsZero() {
+		cred.UpdatedAt = time.Now()
+	}
 	s.data[normalizeHost(host)] = cred
 	if s.path != "" {
 		_ = s.saveLocked()
 	}
+}
+
+// All returns a copy of every stored credential, including expired ones.
+func (s *CFStore) All() map[string]CFCredential {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]CFCredential, len(s.data))
+	for host, cred := range s.data {
+		out[host] = cred
+	}
+	return out
+}
+
+// Replace atomically swaps the whole credential set (sync apply / wipe).
+func (s *CFStore) Replace(m map[string]CFCredential) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	normal := make(map[string]CFCredential, len(m))
+	for host, cred := range m {
+		normal[normalizeHost(host)] = cred
+	}
+	s.data = normal
+	if s.path == "" {
+		return nil
+	}
+	return s.saveLocked()
 }
 
 // Get 读取有效凭证；缺失或过期返回 ok=false。

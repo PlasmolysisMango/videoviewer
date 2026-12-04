@@ -1,0 +1,85 @@
+# vvsync 部署说明
+
+`vvsync` 是 VideoViewer 的多端同步服务，必须运行在统一门户（`../entry`）的
+nginx 网关之后。网关完成门户登录校验并注入 `X-Entry-*` 身份头；vvsync 只信任
+这些头，不解析门户 Cookie。
+
+## 1. 构建与安装
+
+```sh
+export PATH=/usr/local/go/bin:$PATH
+go build -o /usr/local/bin/vvsync ./cmd/vvsync
+go build -o /usr/local/bin/vvsync-keygen ./cmd/vvsync-keygen
+```
+
+创建运行用户与目录：
+
+```sh
+useradd --system --home /var/lib/vvsync --shell /usr/sbin/nologin vvsync
+install -d -m 0700 -o vvsync -g vvsync /var/lib/vvsync
+install -d -m 0700 -o vvsync -g vvsync /etc/vvsync/keys
+install -d -m 0755 /etc/vvsync
+```
+
+## 2. 密钥
+
+服务端私钥只保存在服务器，App 内置对应公钥（`pkg/synccrypto/embedded_pubkey.json`）。
+
+```sh
+/usr/local/bin/vvsync-keygen \
+  -out /etc/vvsync/keys \
+  -pub pkg/synccrypto/embedded_pubkey.json
+```
+
+- 私钥文件权限应为 `0600`，目录 `0700`；不要提交私钥、不要打印内容。
+- 输出中的 `kid` 必须与 `embedded_pubkey.json` 一致，否则 vvsync 会拒绝启动。
+- 必须备份 `/etc/vvsync/keys/`：私钥丢失后云端密文凭据无法解密。
+- 轮换密钥时保留旧 `kid` 私钥，直到所有设备完成一次同步。
+
+## 3. 网关密钥
+
+vvsync 用常量时间校验网关注入的 `X-Entry-Proxy-Key`。生成随机值并确保只有
+root 与 vvsync（或 nginx 可读）可访问：
+
+```sh
+openssl rand -hex 32 > /etc/vvsync/proxy.key
+chmod 0600 /etc/vvsync/proxy.key
+chown root:root /etc/vvsync/proxy.key
+```
+
+nginx 侧需在 `snippets/entry-proxy.conf`（或包含它的位置）设置相同的值，例如
+`proxy_set_header X-Entry-Proxy-Key "<same value>";`。不要把该值写入仓库或日志。
+
+## 4. systemd
+
+```sh
+install -m 0644 deploy/vvsync/vvsync.service /etc/systemd/system/vvsync.service
+systemctl daemon-reload
+systemctl enable --now vvsync
+journalctl -u vvsync --no-pager -n 20
+```
+
+服务默认监听 `127.0.0.1:19090`，不要直接暴露到公网。
+
+## 5. nginx / 门户
+
+1. 将 `deploy/nginx/videoviewer-sync.conf.example` 放入站点配置并 `nginx -t`。
+2. 该 location 依赖门户已有的 `snippets/entry-auth.conf` 与
+   `snippets/entry-proxy.conf`；转发前会清空 `Cookie`。
+3. 部署门户新版本，执行数据库迁移（`entry/internal/store/migrations/0002_videoviewer.sql`），
+   确认服务列表中已有 `/videoviewer/`，普通用户默认获得授权。
+4. App 中的门户地址填写门户根地址（如 `https://47.99.132.211`），路径由网关
+   统一转发到 vvsync。
+
+## 6. 验证
+
+```sh
+curl -fsS 127.0.0.1:19090/healthz
+```
+
+- 无 `X-Entry-Proxy-Key`、错误 key、错误 service、带浏览器 `Origin` 的请求应被拒绝。
+- 通过门户登录后访问 `https://<门户>/videoviewer/` 应返回
+  `{"service":"vvsync","protocol":1}`。
+- 检查 `/var/lib/vvsync` 与 `/etc/vvsync/keys` 下文件均为 `0600`。
+- 日志只应出现 dataset/key/kid 等元信息，不应出现 Cookie、密码、api_hash、
+  Telegram session、CF Cookie 或密钥。

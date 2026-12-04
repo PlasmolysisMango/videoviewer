@@ -55,6 +55,10 @@ class HistoryService {
   static const _key = 'movie_history';
   static const _max = 200;
 
+  /// Shared with SyncData: explicit clears are synchronized as tombstones.
+  static const syncPendingDeletesKey = 'sync.history_pending_deletes';
+  static const maxEntries = _max;
+
   /// 全部历史，按最近浏览倒序。
   static Future<List<HistoryEntry>> list() async {
     final sp = await SharedPreferences.getInstance();
@@ -103,7 +107,34 @@ class HistoryService {
 
   static Future<void> clear() async {
     final sp = await SharedPreferences.getInstance();
+    final entries = await list();
+    if (entries.isNotEmpty) {
+      final pending = <String, int>{};
+      final raw = sp.getString(syncPendingDeletesKey);
+      if (raw != null && raw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            decoded.forEach((key, value) {
+              if (key is String && value is num) pending[key] = value.toInt();
+            });
+          }
+        } catch (_) {}
+      }
+      final now = DateTime.now().millisecondsSinceEpoch;
+      for (final entry in entries) {
+        if (entry.id.isNotEmpty) pending[entry.id] = now;
+      }
+      await sp.setString(syncPendingDeletesKey, jsonEncode(pending));
+    }
     await sp.remove(_key);
+  }
+
+  /// Replaces the stored list (used after applying remote sync records).
+  static Future<void> replaceAll(List<HistoryEntry> entries) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(
+        _key, jsonEncode(entries.map((e) => e.toJson()).toList()));
   }
 
   /// 同一影片只保留一条：viewedAt 取最新、watchSeconds 取较大值。
