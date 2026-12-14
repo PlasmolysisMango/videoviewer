@@ -1086,6 +1086,18 @@ func writeAVError(w http.ResponseWriter, err error) {
 	}
 }
 
+// registerStreamHosts 把解析出的 AV 媒体主机加入动态白名单，供 Web/中继
+// 播放放行。JavGG 等站点的 CDN 域名会轮换，静态白名单无法覆盖。
+func (s *Server) registerStreamHosts(streams []av.Stream) {
+	hosts := make([]string, 0, len(streams))
+	for _, st := range streams {
+		if h := hostOf(st.URL); h != "" {
+			hosts = append(hosts, h)
+		}
+	}
+	s.registerAacgMediaHosts(hosts...)
+}
+
 func (s *Server) handleAVResolve(w http.ResponseWriter, r *http.Request) {
 	// /api/av/resolve/{code} → 切分后 code 在第 5 段（前 4 段为空/api/av/resolve）
 	parts := strings.Split(r.URL.Path, "/")
@@ -1109,6 +1121,7 @@ func (s *Server) handleAVResolve(w http.ResponseWriter, r *http.Request) {
 		writeAVError(w, err)
 		return
 	}
+	s.registerStreamHosts(streams)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"streams": streams,
@@ -1224,6 +1237,7 @@ func (s *Server) handleAVPlay(w http.ResponseWriter, r *http.Request) {
 		writeAVError(w, err)
 		return
 	}
+	s.registerStreamHosts([]av.Stream{*stream})
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"stream": stream,
@@ -1436,7 +1450,7 @@ func (s *Server) fetchMedia(ctx context.Context, u, referer, rangeHdr string) (*
 	if rangeHdr != "" {
 		req.Header.Set("Range", rangeHdr)
 	}
-	return s.imgClient.Do(req)
+	return s.mediaClient.Do(req)
 }
 
 // hlsFetchFunc 取回上游媒体资源；referer 仅静态白名单链路使用（surrit 等防盗链）。
@@ -1465,10 +1479,15 @@ func (s *Server) hlsFetcher(w http.ResponseWriter, raw string) (hlsFetchFunc, bo
 	}
 	if s.aacgMediaHostAllowed(pu.Hostname()) {
 		if s.aacg == nil {
-			writeError(w, http.StatusServiceUnavailable, "aacg client unavailable")
-			return nil, false
+			// AACG 客户端不可用时仍可用通用媒体链路转发已注册的 AV CDN。
+			return s.fetchMedia, true
 		}
-		return func(ctx context.Context, u, _, rangeHdr string) (*http.Response, error) {
+		return func(ctx context.Context, u, referer, rangeHdr string) (*http.Response, error) {
+			// AV 流常带 Referer 防盗链（MissAV/Jable），通用链路会原样转发；
+			// AACG 中继不带 Referer，改用其浏览器指纹栈。
+			if referer != "" {
+				return s.fetchMedia(ctx, u, referer, rangeHdr)
+			}
 			return s.aacg.FetchRange(ctx, u, rangeHdr)
 		}, true
 	}
@@ -1479,9 +1498,9 @@ func (s *Server) hlsFetcher(w http.ResponseWriter, raw string) (hlsFetchFunc, bo
 // handleHlsPlaylist 转发并改写 HLS 播放列表：把其中的分片/子列表/密钥 URI
 // 重写为本代理的 URL，浏览器（hls.js）即可同源加载被 Referer 防盗链保护的流。
 func (s *Server) handleHlsPlaylist(w http.ResponseWriter, r *http.Request) {
-	if s.internalRelayRequest(r) {
-		s.clearRelayWriteDeadline(w)
-	}
+	// 媒体响应不应受服务器 60s 总写截止时间约束：慢速代理下播放列表也可能
+	// 拖过该窗口，连接会被直接切断。
+	s.clearRelayWriteDeadline(w)
 	u := r.URL.Query().Get("u")
 	referer := r.URL.Query().Get("ref")
 	fetch, ok := s.hlsFetcher(w, u)
@@ -1547,9 +1566,7 @@ func (s *Server) handleHlsPlaylist(w http.ResponseWriter, r *http.Request) {
 // handleHlsSegment 流式转发媒体分片（.ts / init 段 / 子资源），带上游 Referer。
 // 客户端 Range 头原样转发，206/Content-Range 原样回传（BYTERANGE 分片依赖）。
 func (s *Server) handleHlsSegment(w http.ResponseWriter, r *http.Request) {
-	if s.internalRelayRequest(r) {
-		s.clearRelayWriteDeadline(w)
-	}
+	s.clearRelayWriteDeadline(w)
 	u := r.URL.Query().Get("u")
 	referer := r.URL.Query().Get("ref")
 	fetch, ok := s.hlsFetcher(w, u)

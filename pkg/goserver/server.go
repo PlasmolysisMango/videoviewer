@@ -84,8 +84,10 @@ type Server struct {
 	username, password string
 
 	// imgClient 转发 Web 前端的图片请求（绕过第三方 CDN 的 CORS 限制）。
-	imgClient  *http.Client
-	httpServer *http.Server
+	imgClient *http.Client
+	// mediaClient 转发 HLS/MP4 媒体（无整体超时，避免慢速代理下整段被截断）。
+	mediaClient *http.Client
+	httpServer  *http.Server
 
 	// cfStore 持久化 /api/av/cf-cookie 注入的 Cloudflare 凭证（跨重启复用）。
 	cfStore *av.CFStore
@@ -136,6 +138,22 @@ type Server struct {
 	// tgJoin 是加入频道的本地风控闸门（60s 冷却 + 每日上限 + flood 阻断）。
 	tgJoin   *telegramJoinGate
 	tgGateMu sync.Mutex
+}
+
+// newUpstreamTransport 构造带代理与连接复用的传输层。HLS 播放器会并发请求
+// 多个分片，默认 MaxIdleConnsPerHost=2 会导致频繁重建代理/TLS 连接，在
+// 高延迟链路上每个分片都多付一次握手成本。
+func newUpstreamTransport(proxy string) *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if proxy != "" {
+		if pu, err := url.Parse(proxy); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	tr.MaxIdleConns = 64
+	tr.MaxIdleConnsPerHost = 16
+	tr.IdleConnTimeout = 90 * time.Second
+	return tr
 }
 
 // New creates a new Server with the given configuration.
@@ -215,7 +233,10 @@ func New(cfg Config) (*Server, error) {
 	if tr, err := browser.NewTransport(browser.Options{
 		Profile: "chrome_150",
 		Proxy:   cfg.Proxy,
-		Timeout: 25 * time.Second,
+		// 页面请求仍由 aacg 客户端自身的 20s 超时约束；这里同时承载
+		// media 链路（无 http.Client 整体超时），tls-client 的超时若取
+		// 25s 会把慢速链路上的长分片整段截断，故给足上限。
+		Timeout: 10 * time.Minute,
 	}); err == nil {
 		aacgOpts.Proxy = ""
 		aacgOpts.Transport = tr
@@ -241,27 +262,25 @@ func New(cfg Config) (*Server, error) {
 		log.Printf("goserver: asmrgay client init failed: %v", asmrGayErr)
 	}
 
-	// 图片代理客户端：与主链路一致地走配置的代理。
-	imgTransport := http.DefaultTransport.(*http.Transport).Clone()
-	if cfg.Proxy != "" {
-		if pu, perr := url.Parse(cfg.Proxy); perr == nil {
-			imgTransport.Proxy = http.ProxyURL(pu)
-		}
-	}
+	// 图片代理客户端：与主链路一致地走配置的代理。图片有体积上限，保留
+	// 整体超时；媒体转发必须另用无整体超时的 client（见 mediaClient）。
+	imgTransport := newUpstreamTransport(cfg.Proxy)
 	imgClient := &http.Client{Transport: imgTransport, Timeout: 30 * time.Second}
+	mediaClient := &http.Client{Transport: newUpstreamTransport(cfg.Proxy)}
 
 	srv := &Server{
-		javdb:     javdbClient,
-		av:        avClient,
-		aacg:      aacgClient,
-		aacgKnown: loadAacgTargets(),
-		asmr:      asmrClient,
-		asmrGay:   asmrGayClient,
-		cfStore:   cfStore,
-		cfg:       cfg,
-		imgClient: imgClient,
-		username:  savedUser,
-		password:  savedPass,
+		javdb:       javdbClient,
+		av:          avClient,
+		aacg:        aacgClient,
+		aacgKnown:   loadAacgTargets(),
+		asmr:        asmrClient,
+		asmrGay:     asmrGayClient,
+		cfStore:     cfStore,
+		cfg:         cfg,
+		imgClient:   imgClient,
+		mediaClient: mediaClient,
+		username:    savedUser,
+		password:    savedPass,
 	}
 	srv.dl = newDownloadManager(srv)
 	srv.prewarm = newPrewarmScheduler(srv)

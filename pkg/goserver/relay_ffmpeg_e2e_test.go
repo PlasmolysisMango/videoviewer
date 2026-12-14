@@ -76,8 +76,8 @@ func runRelayE2E(t *testing.T, tools subsync.ToolPaths, segBytes []byte, seg1, s
 		},
 	}
 	s := &Server{
-		imgClient: &http.Client{Transport: transport},
-		syncToken: "e2e-relay-token",
+		mediaClient: &http.Client{Transport: transport},
+		syncToken:   "e2e-relay-token",
 	}
 
 	mux := http.NewServeMux()

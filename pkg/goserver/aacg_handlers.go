@@ -41,8 +41,9 @@ func hostOf(raw string) string {
 	return u.Hostname()
 }
 
-// registerAacgMediaHosts 注册（或刷新）AACG 媒体主机，供 HLS 代理放行。
-// 超容量时先清过期项、仍超则丢最旧；零值 Server 可直接使用。
+// registerAacgMediaHosts 注册（或刷新）动态媒体主机，供 HLS 代理放行。
+// AACG 与 AV 解析结果共用该表；超容量时先清过期项、仍超则丢最旧；零值
+// Server 可直接使用。
 func (s *Server) registerAacgMediaHosts(hosts ...string) {
 	now := time.Now()
 	s.aacgMediaMu.Lock()

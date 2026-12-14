@@ -50,10 +50,19 @@ func New(opt Options) (av.Requester, error) {
 		timeout = 20 * time.Second
 	}
 
+	idleTimeout := 90 * time.Second
 	opts := []tls_client.HttpClientOption{
 		tls_client.WithClientProfile(profile),
 		tls_client.WithTimeoutSeconds(int(timeout.Seconds()) + 1),
 		tls_client.WithCookieJar(tls_client.NewCookieJar()),
+		// 该传输层同时承载 HLS 分片（AACG 中继）。tls-client 未设置时沿用
+		// net/http 默认的每主机 2 条空闲连接，并发分片在高延迟链路上会反复
+		// 重建代理/TLS 连接，表现为首帧慢、播放卡顿。
+		tls_client.WithTransportOptions(&tls_client.TransportOptions{
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: 16,
+			IdleConnTimeout:     &idleTimeout,
+		}),
 	}
 	if opt.InsecureSkipVerify {
 		opts = append(opts, tls_client.WithInsecureSkipVerify())
