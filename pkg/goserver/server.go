@@ -42,6 +42,8 @@ type Config struct {
 	DownloadDir string
 	// Proxy is the HTTP/SOCKS5 proxy URL (e.g., "http://127.0.0.1:7890" or "socks5://127.0.0.1:7891")
 	Proxy string
+	// AACGEntryURL is the AACG section entry URL (starting point of mirror discovery).
+	AACGEntryURL string
 	// ToolsDir is a directory containing the native subtitle-alignment helpers
 	// (libalass.so/libffmpeg.so/libffprobe.so on Android). Empty disables it.
 	ToolsDir string
@@ -56,8 +58,9 @@ type Config struct {
 // DefaultConfig returns a Config with sensible defaults.
 func DefaultConfig() Config {
 	return Config{
-		Addr:    "127.0.0.1:18888",
-		APIBase: javdb.DefaultAPIBase,
+		Addr:         "127.0.0.1:18888",
+		APIBase:      javdb.DefaultAPIBase,
+		AACGEntryURL: aacg.DefaultEntryURL,
 	}
 }
 
@@ -229,7 +232,11 @@ func New(cfg Config) (*Server, error) {
 	// 直接重置连接（read: connection reset），浏览器指纹可正常通过，因此与 av
 	// 客户端一致注入 tls-client（chrome_150）。重定向仍由 aacg 自身策略处理。
 	// 构造失败非致命：仅该专栏返回 503，不影响其余功能。
-	aacgOpts := aacg.Options{Proxy: cfg.Proxy}
+	aacgEntry := cfg.AACGEntryURL
+	if aacgEntry == "" {
+		aacgEntry = os.Getenv("AACG_ENTRY_URL")
+	}
+	aacgOpts := aacg.Options{EntryURL: aacgEntry, Proxy: cfg.Proxy}
 	if tr, err := browser.NewTransport(browser.Options{
 		Profile: "chrome_150",
 		Proxy:   cfg.Proxy,

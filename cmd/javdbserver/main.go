@@ -20,6 +20,11 @@ func main() {
 	cookie := flag.String("cookie", os.Getenv("JAVDB_COOKIE"), "Web session cookie (or set JAVDB_COOKIE)")
 	dlDir := flag.String("dl-dir", os.Getenv("JAVDB_DL_DIR"), "Download directory (or set JAVDB_DL_DIR)")
 	proxy := flag.String("proxy", os.Getenv("HTTP_PROXY"), "HTTP/SOCKS5 proxy URL (e.g., http://127.0.0.1:7890 or socks5://127.0.0.1:7891)")
+	aacgEntryDefault := os.Getenv("AACG_ENTRY_URL")
+	if aacgEntryDefault == "" {
+		aacgEntryDefault = goserver.DefaultConfig().AACGEntryURL
+	}
+	aacgEntry := flag.String("aacg-entry", aacgEntryDefault, "AACG entry URL (or set AACG_ENTRY_URL)")
 	parent := flag.Uint64("parent", 0, "Parent process PID; exit when it dies (Windows launcher sets this)")
 	toolsDir := flag.String("tools-dir", os.Getenv("VIDEOVIEWER_TOOLS_DIR"), "Directory with alass/ffmpeg/ffprobe (default: executable directory; its tools/ subdirectory is also searched)")
 	alassPath := flag.String("alass", os.Getenv("ALASS_BIN"), "Path to alass executable (default: beside server or PATH)")
@@ -45,6 +50,7 @@ func main() {
 		Cookie:       *cookie,
 		DownloadDir:  *dlDir,
 		Proxy:        *proxy,
+		AACGEntryURL: *aacgEntry,
 		ToolsDir:     *toolsDir,
 		AlassPath:    *alassPath,
 		FFmpegPath:   *ffmpegPath,

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	DefaultEntryURL = "https://aacg13.com/"
+	DefaultEntryURL = "https://www.anrtxsrn.com/"
 	maxBodyBytes    = 2 << 20
 	maxHops         = 5
 

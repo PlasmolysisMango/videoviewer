@@ -114,6 +114,7 @@ flutter run -d windows   # 或 -d <android-device>
 | `-cookie` | `$JAVDB_COOKIE` | Web 会话 cookie（登录墙页面） |
 | `-dl-dir` | `$JAVDB_DL_DIR` | 下载目录（不设则禁用下载） |
 | `-proxy` | `$HTTP_PROXY` | HTTP / SOCKS5 代理 |
+| `-aacg-entry` | `$AACG_ENTRY_URL` 或官方入口 | AACG 专栏入口地址（镜像自动发现起点） |
 | `-parent` | `0` | 父进程 PID，父进程退出后自杀（Windows 启动器使用） |
 | `-tools-dir` | 可执行文件目录（含其下 `tools/`） | alass/ffmpeg/ffprobe 所在目录 |
 | `-alass`、`-ffmpeg`、`-ffprobe` | 自动发现 | 显式指定工具路径（也支持 `ALASS_BIN` 等环境变量） |
